@@ -2,28 +2,51 @@ import express from 'express';
 import fs from 'fs';
 import Content from '../models/Content.js';
 import Course from '../models/Course.js';
+import Enrollment from '../models/Enrollment.js';
 import { verifyToken, checkPermission } from '../middleware/auth.js';
-import { upload, getPublicFileUrl } from '../middleware/upload.js';
+import { uploadLimiter } from '../middleware/rateLimiters.js';
+import { upload, getPublicFileUrl, isPathInsideUploads, unlinkUploadIfUnused } from '../middleware/upload.js';
 
 const router = express.Router();
 
-router.get('/:course_id', verifyToken, async (req, res) => {
+router.get('/:course_id', verifyToken, async (req, res, next) => {
   try {
+    const course = await Course.findOne({ course_id: req.params.course_id }, { _id: 0, course_id: 1, instructor_id: 1, status: 1 });
+    if (!course) {
+      return res.status(404).json({ error: 'Course not found' });
+    }
+
+    const isOwnerOrAdmin =
+      req.user.role === 'ADMIN' || course.instructor_id === req.user.user_id;
+
     const query = { course_id: req.params.course_id };
-    
-    if (req.user.role === 'STUDENT') {
+
+    if (!isOwnerOrAdmin) {
+      if (course.status !== 'APPROVED') {
+        return res.status(403).json({ error: 'Course not available' });
+      }
+
+      if (req.user.role === 'STUDENT') {
+        const enrollment = await Enrollment.findOne({
+          course_id: course.course_id,
+          user_id: req.user.user_id
+        }, { _id: 1 });
+        if (!enrollment) {
+          return res.status(403).json({ error: 'Enroll in this course to access its content' });
+        }
+      }
+
       query.status = 'APPROVED';
     }
 
-    const contents = await Content.find(query, { _id: 0 }).sort({ order: 1, created_at: 1 });
+    const contents = await Content.find(query, { _id: 0, file_path: 0 }).sort({ order: 1, created_at: 1 });
     return res.status(200).json(contents);
   } catch (error) {
-    console.error('Get content error:', error);
-    return res.status(500).json({ error: 'Failed to fetch content' });
+    return next(error);
   }
 });
 
-router.post('/', verifyToken, checkPermission('TEACHER', 'ADMIN'), upload.single('file'), async (req, res) => {
+router.post('/', verifyToken, checkPermission('TEACHER', 'ADMIN'), uploadLimiter, upload.single('file'), async (req, res, next) => {
   try {
     const { course_id, title, description, type, order } = req.body;
 
@@ -32,7 +55,7 @@ router.post('/', verifyToken, checkPermission('TEACHER', 'ADMIN'), upload.single
       return res.status(400).json({ error: 'Missing required fields or file' });
     }
 
-    const course = await Course.findOne({ course_id });
+    const course = await Course.findOne({ course_id }, { _id: 0, course_id: 1, instructor_id: 1, status: 1 });
     if (!course) {
       fs.unlink(req.file.path, () => {});
       return res.status(404).json({ error: 'Course not found' });
@@ -64,16 +87,15 @@ router.post('/', verifyToken, checkPermission('TEACHER', 'ADMIN'), upload.single
 
     await content.save();
 
-    const savedContent = await Content.findOne({ content_id: content.content_id }, { _id: 0 });
+    const { _id, file_path, ...savedContent } = content.toObject();
     return res.status(201).json(savedContent);
   } catch (error) {
-    console.error('Upload content error:', error);
     if (req.file) fs.unlink(req.file.path, () => {});
-    return res.status(500).json({ error: 'Failed to upload content' });
+    return next(error);
   }
 });
 
-router.delete('/:content_id', verifyToken, checkPermission('TEACHER', 'ADMIN'), async (req, res) => {
+router.delete('/:content_id', verifyToken, checkPermission('TEACHER', 'ADMIN'), async (req, res, next) => {
   try {
     const content = await Content.findOne({ content_id: req.params.content_id });
     if (!content) {
@@ -86,7 +108,9 @@ router.delete('/:content_id', verifyToken, checkPermission('TEACHER', 'ADMIN'), 
 
     await Content.deleteOne({ content_id: req.params.content_id });
 
-    if (content.file_path) {
+    if (content.file_url) {
+      await unlinkUploadIfUnused(content.file_url);
+    } else if (content.file_path && isPathInsideUploads(content.file_path)) {
       fs.unlink(content.file_path, (err) => {
         if (err && err.code !== 'ENOENT') console.error('Failed to remove content file:', err.message);
       });
@@ -94,12 +118,11 @@ router.delete('/:content_id', verifyToken, checkPermission('TEACHER', 'ADMIN'), 
 
     return res.status(200).json({ message: 'Content deleted successfully' });
   } catch (error) {
-    console.error('Delete content error:', error);
-    return res.status(500).json({ error: 'Failed to delete content' });
+    return next(error);
   }
 });
 
-router.patch('/:content_id/status', verifyToken, checkPermission('ADMIN'), async (req, res) => {
+router.patch('/:content_id/status', verifyToken, checkPermission('ADMIN'), async (req, res, next) => {
   try {
     const { status } = req.body;
 
@@ -116,11 +139,10 @@ router.patch('/:content_id/status', verifyToken, checkPermission('ADMIN'), async
     content.status = status;
     await content.save();
 
-    const updatedContent = await Content.findOne({ content_id: content.content_id }, { _id: 0 });
+    const { _id, ...updatedContent } = content.toObject();
     return res.status(200).json(updatedContent);
   } catch (error) {
-    console.error('Update content status error:', error);
-    return res.status(500).json({ error: 'Failed to update content status' });
+    return next(error);
   }
 });
 

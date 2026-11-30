@@ -91,3 +91,10 @@ credentials.json
 
 .vercel
 .env*
+!.env.example
+
+# Local-only project documentation and reports
+private_docs/
+
+# Runtime user uploads - never commit personal or generated files
+backend/uploads/

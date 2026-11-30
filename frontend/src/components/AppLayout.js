@@ -1,11 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
 import { useAuth } from '../contexts/AuthContext';
 import { Sheet, SheetContent } from './ui/sheet';
 import ThemeToggle from './ThemeToggle';
 import {
-  Award,
   LayoutDashboard,
   BookOpen,
   Trophy,
@@ -18,48 +16,20 @@ import {
   Menu,
   PenTool,
   FileText,
-  Shield,
   TrendingUp,
   Sparkles,
   LineChart,
-  CircleHelp,
-  ChevronRight,
-  Flame,
-  Zap
+  UserCircle,
+  GraduationCap,
+  ChevronRight
 } from 'lucide-react';
-
-const TIER_STYLES = {
-  BRONZE: { 
-    text: 'text-amber-800 dark:text-amber-300', 
-    bg: 'bg-amber-500/10 border-amber-500/20',
-    badge: 'bg-amber-500 text-white'
-  },
-  SILVER: { 
-    text: 'text-slate-600 dark:text-slate-300', 
-    bg: 'bg-slate-400/10 border-slate-400/20',
-    badge: 'bg-slate-500 text-white'
-  },
-  GOLD: { 
-    text: 'text-yellow-800 dark:text-yellow-300', 
-    bg: 'bg-yellow-500/10 border-yellow-500/20',
-    badge: 'bg-yellow-500 text-black'
-  },
-  PLATINUM: { 
-    text: 'text-teal-800 dark:text-teal-300', 
-    bg: 'bg-teal-500/10 border-teal-500/20',
-    badge: 'bg-teal-500 text-white'
-  }
-};
-const getTierStyle = (tier) => TIER_STYLES[tier] || TIER_STYLES.SILVER;
-
-const easeOut = [0.23, 1, 0.32, 1];
 
 const NavGroup = ({ title, items, location, onNavigate, testIdPrefix }) => {
   if (!items.length) return null;
   return (
-    <div className="py-2">
+    <div className="mb-5">
       {title && (
-        <div className="px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground/70 font-heading">
+        <div className="px-3 mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
           {title}
         </div>
       )}
@@ -73,48 +43,22 @@ const NavGroup = ({ title, items, location, onNavigate, testIdPrefix }) => {
               to={item.path}
               onClick={onNavigate}
               data-testid={`${testIdPrefix}-${item.label.toLowerCase().replace(/\s/g, '-')}`}
-              className={`group relative flex items-center justify-between px-3 py-2.5 rounded-[10px] text-sm font-medium font-body transition-all duration-150 ${
+              className={`group flex items-center justify-between px-3 py-2 rounded-xl text-sm font-medium transition-colors ${
                 isActive
-                  ? 'text-primary-foreground font-semibold shadow-lift-sm'
+                  ? 'bg-foreground text-background font-semibold'
                   : 'text-muted-foreground hover:text-foreground hover:bg-muted/70'
               }`}
             >
-              {isActive && (
-                <motion.span
-                  layoutId={`${testIdPrefix}-active-pill`}
-                  className="absolute inset-0 rounded-[10px] bg-primary"
-                  transition={{ type: 'spring', stiffness: 500, damping: 38 }}
-                />
-              )}
-              <div className="relative z-10 flex items-center gap-2.5 truncate">
-                <Icon
-                  size={17}
-                  strokeWidth={isActive ? 2.2 : 1.75}
-                  className={`shrink-0 transition-transform duration-150 ${
-                    isActive ? '' : 'group-hover:translate-x-0.5 group-hover:text-primary'
-                  }`}
-                />
+              <div className="flex items-center gap-2.5 truncate">
+                <Icon size={16} strokeWidth={isActive ? 2.2 : 1.75} className="shrink-0" />
                 <span className="truncate">{item.label}</span>
               </div>
-              <div className="relative z-10 flex items-center gap-1.5">
-                {item.badge && (
-                  <span
-                    className={`text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded-full ${
-                      isActive
-                        ? 'bg-primary-foreground/20 text-primary-foreground'
-                        : item.badgeColor || 'bg-primary/15 text-primary'
-                    }`}
-                  >
-                    {item.badge}
-                  </span>
-                )}
-                {item.isLive && (
-                  <span className="relative flex h-2 w-2">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-                  </span>
-                )}
-              </div>
+              {item.isLive && (
+                <span className="relative flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                </span>
+              )}
             </Link>
           );
         })}
@@ -123,316 +67,228 @@ const NavGroup = ({ title, items, location, onNavigate, testIdPrefix }) => {
   );
 };
 
-const UserFooterCard = ({ user, logout, testIdPrefix = 'sidebar' }) => {
-  const isStudent = user?.role === 'STUDENT';
-  const tier = getTierStyle(user?.tier);
-  return (
-    <div className="p-3 border-t border-border bg-card/50">
-      <div className={`p-3 rounded-xl border transition-all ${isStudent ? tier.bg : 'bg-muted/40 border-border/70'}`}>
-        <div className="flex items-center gap-3">
-          <div className="relative">
-            <img
-              src={user?.picture || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80'}
-              alt={user?.name || 'User'}
-              className="w-9 h-9 rounded-full ring-2 ring-background object-cover"
-            />
-            {isStudent && (
-              <span className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-[9px] font-black text-primary-foreground">
-                <Flame size={10} />
-              </span>
-            )}
-          </div>
-          <div className="flex-1 min-w-0">
-            <p className="text-sm font-semibold text-foreground truncate font-heading">{user?.name}</p>
-            <div className="flex items-center gap-1.5">
-              <span className="text-[11px] text-muted-foreground capitalize font-body">
-                {user?.role?.toLowerCase()}
-              </span>
-              {isStudent && user?.tier && (
-                <span className={`text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.2 rounded ${tier.text}`}>
-                  • {user?.tier}
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
-        {isStudent && (
-          <div className="mt-2.5 pt-2 border-t border-border/40 flex items-center justify-between text-xs">
-            <span className="text-muted-foreground flex items-center gap-1">
-              <Zap size={11} className="text-primary fill-primary" /> XP Score
-            </span>
-            <span className="font-bold tabular-nums font-heading text-primary">{user?.points ?? 0} pts</span>
-          </div>
-        )}
-      </div>
-      <button
-        onClick={logout}
-        data-testid={`${testIdPrefix}-logout`}
-        className="eh-btn-ghost w-full mt-2 py-2 text-xs font-semibold rounded-[10px] hover:text-destructive hover:bg-destructive/10 transition-colors"
-      >
-        <LogOut size={14} strokeWidth={2} />
-        <span>Sign out</span>
-      </button>
-    </div>
-  );
-};
-
-const BrandMark = ({ size = 30, textClass = 'text-lg', showBadge = true }) => (
-  <span className="flex items-center gap-2.5 group">
-    <div className="relative flex items-center justify-center rounded-xl bg-gradient-to-tr from-primary to-amber-500 p-2 text-primary-foreground shadow-lift-sm transition-transform duration-200 group-hover:scale-105 active:scale-95">
-      <Award size={size - 12} strokeWidth={2.4} />
-      <span className="absolute inset-0 rounded-xl bg-white/20 opacity-0 group-hover:opacity-100 transition-opacity" />
-    </div>
-    <div className="flex flex-col">
-      <span className={`${textClass} font-extrabold tracking-tight font-heading text-foreground leading-none flex items-center gap-1`}>
-        Edu<span className="text-primary">vi</span>
-        {showBadge && (
-          <span className="text-[9px] font-bold tracking-widest uppercase px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
-            HIVE
-          </span>
-        )}
-      </span>
-      <span className="text-[10px] text-muted-foreground font-body font-medium tracking-tight mt-0.5">
-        AI Learning Platform
-      </span>
-    </div>
-  </span>
-);
-
-const AppLayout = ({ children, title }) => {
+export const AppLayout = ({ children, title, subtitle }) => {
   const { user, logout } = useAuth();
   const location = useLocation();
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
-
-  useEffect(() => {
-    setMobileNavOpen(false);
-  }, [location.pathname]);
+  const [mobileOpen, setMobileOpen] = useState(false);
 
   const isStudent = user?.role === 'STUDENT';
-  const isTeacherOrAdmin = user?.role === 'TEACHER' || user?.role === 'ADMIN';
+  const isTeacher = user?.role === 'TEACHER';
   const isAdmin = user?.role === 'ADMIN';
 
-  const coreItems = [
-    { icon: LayoutDashboard, label: 'Dashboard', path: '/dashboard' },
-    { icon: BookOpen, label: 'Courses', path: '/courses' },
-    { icon: CircleHelp, label: 'How it works', path: '/about' }
-  ];
+  const getNavGroups = () => {
+    if (isAdmin) {
+      return [
+        {
+          title: 'Administration',
+          items: [
+            { path: '/dashboard', label: 'Overview', icon: LayoutDashboard },
+            { path: '/admin/users', label: 'User Management', icon: Users },
+            { path: '/admin/approvals', label: 'Course Approvals', icon: CheckCircle },
+            { path: '/admin/analytics', label: 'Analytics & Audit', icon: LineChart }
+          ]
+        },
+        {
+          title: 'Platform',
+          items: [
+            { path: '/courses', label: 'Courses', icon: BookOpen },
+            { path: '/video-classroom', label: 'Live Classrooms', icon: Video, isLive: true },
+            { path: '/whiteboard', label: 'Whiteboard', icon: PenTool },
+            { path: '/notes', label: 'Study Notes', icon: FileText },
+            { path: '/polls', label: 'Polls', icon: BarChart3 },
+            { path: '/leaderboard', label: 'Leaderboard', icon: Trophy }
+          ]
+        },
+        {
+          title: 'AI & Account',
+          items: [
+            { path: '/ai-assistant', label: 'AI Assistant', icon: Brain },
+            { path: '/summary', label: 'PDF Summary', icon: Sparkles },
+            { path: '/profile', label: 'Profile', icon: UserCircle }
+          ]
+        }
+      ];
+    }
 
-  const aiAndTools = [
-    { icon: Video, label: 'Live Class', path: '/video-classroom', isLive: true },
-    { icon: Brain, label: 'AI Assistant', path: '/ai-assistant', badge: 'AI' },
-    { icon: Sparkles, label: 'Summary Panel', path: '/summary' },
-    { icon: PenTool, label: 'Whiteboard', path: '/whiteboard' },
-    { icon: FileText, label: 'Study Notes', path: '/notes' }
-  ];
+    if (isTeacher) {
+      return [
+        {
+          title: 'Teaching',
+          items: [
+            { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+            { path: '/teacher/courses', label: 'My Courses', icon: GraduationCap },
+            { path: '/courses', label: 'Course Catalog', icon: BookOpen }
+          ]
+        },
+        {
+          title: 'Live & Resources',
+          items: [
+            { path: '/video-classroom', label: 'Live Classrooms', icon: Video, isLive: true },
+            { path: '/whiteboard', label: 'Whiteboard', icon: PenTool },
+            { path: '/notes', label: 'Teacher Notes', icon: FileText },
+            { path: '/polls', label: 'Teacher Polls', icon: BarChart3 }
+          ]
+        },
+        {
+          title: 'AI & Account',
+          items: [
+            { path: '/ai-assistant', label: 'AI Assistant', icon: Brain },
+            { path: '/summary', label: 'PDF Summary', icon: Sparkles },
+            { path: '/profile', label: 'Profile', icon: UserCircle }
+          ]
+        }
+      ];
+    }
 
-  const gamificationItems = [
-    ...(isStudent || isAdmin ? [{ icon: Trophy, label: 'Leaderboard', path: '/leaderboard' }] : []),
-    ...(isStudent || isAdmin ? [{ icon: BarChart3, label: 'Polls', path: '/polls' }] : []),
-    ...(isStudent ? [{ icon: LineChart, label: 'Progress', path: '/progress' }] : [])
-  ];
+    return [
+      {
+        title: 'Learning',
+        items: [
+          { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+          { path: '/courses', label: 'Courses', icon: BookOpen },
+          { path: '/progress', label: 'Progress', icon: TrendingUp },
+          { path: '/leaderboard', label: 'Leaderboard', icon: Trophy }
+        ]
+      },
+      {
+        title: 'Collaboration',
+        items: [
+          { path: '/video-classroom', label: 'Live & Study Rooms', icon: Video, isLive: true },
+          { path: '/whiteboard', label: 'Whiteboard', icon: PenTool },
+          { path: '/notes', label: 'Study Notes', icon: FileText },
+          { path: '/polls', label: 'Polls', icon: BarChart3 }
+        ]
+      },
+      {
+        title: 'AI Tools & Account',
+        items: [
+          { path: '/ai-assistant', label: 'AI Assistant', icon: Brain },
+          { path: '/summary', label: 'PDF Summary', icon: Sparkles },
+          { path: '/profile', label: 'Profile', icon: UserCircle }
+        ]
+      }
+    ];
+  };
 
-  const managementItems = [];
-  if (isTeacherOrAdmin) {
-    managementItems.push({ icon: Users, label: 'My Courses', path: '/teacher/courses' });
-  }
-  if (isAdmin) {
-    managementItems.push({ icon: CheckCircle, label: 'Approvals', path: '/admin/approvals', badge: 'Admin' });
-    managementItems.push({ icon: Shield, label: 'Manage Users', path: '/admin/users' });
-    managementItems.push({ icon: TrendingUp, label: 'Analytics', path: '/admin/analytics' });
-  }
+  const navGroups = getNavGroups();
 
-  const tier = getTierStyle(user?.tier);
-  const isStudentUser = user?.role === 'STUDENT';
+  const SidebarContent = ({ onNavigate, testIdPrefix = 'nav' }) => (
+    <div className="flex flex-col h-full bg-card">
+      <div className="px-5 h-16 flex items-center justify-between border-b border-border">
+        <Link to="/dashboard" onClick={onNavigate} className="flex items-center gap-2.5 group">
+          <div className="w-8 h-8 rounded-lg bg-foreground text-background flex items-center justify-center font-heading font-bold text-sm">
+            EH
+          </div>
+          <span className="font-heading font-bold text-lg tracking-tight text-foreground">
+            EduHive
+          </span>
+        </Link>
+        <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
+          {user?.role}
+        </span>
+      </div>
+
+      <nav className="flex-1 overflow-y-auto px-3 py-5">
+        {navGroups.map((group) => (
+          <NavGroup
+            key={group.title}
+            title={group.title}
+            items={group.items}
+            location={location}
+            onNavigate={onNavigate}
+            testIdPrefix={testIdPrefix}
+          />
+        ))}
+      </nav>
+
+      <div className="p-3 border-t border-border space-y-2">
+        <Link
+          to="/profile"
+          onClick={onNavigate}
+          className="flex items-center gap-3 p-2.5 rounded-xl hover:bg-muted/70 transition-colors"
+        >
+          <img
+            src={
+              user?.picture
+                ? user.picture.startsWith('/uploads/')
+                  ? `${process.env.REACT_APP_BACKEND_URL}${user.picture}`
+                  : user.picture
+                : `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(user?.name || 'user')}`
+            }
+            alt={user?.name}
+            className="w-9 h-9 rounded-full object-cover border border-border bg-muted"
+          />
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold text-foreground truncate">{user?.name}</p>
+            <p className="text-xs text-muted-foreground truncate">
+              {isStudent ? `${user?.points || 0} pts · ${user?.tier || 'BRONZE'}` : user?.email}
+            </p>
+          </div>
+          <ChevronRight size={14} className="text-muted-foreground shrink-0" />
+        </Link>
+        <button
+          onClick={logout}
+          data-testid="logout-btn"
+          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
+        >
+          <LogOut size={16} />
+          <span>Sign out</span>
+        </button>
+      </div>
+    </div>
+  );
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex antialiased">
-      {/* Desktop Fixed Sidebar */}
-      <aside
-        className="hidden lg:flex flex-col w-[16rem] bg-card/95 backdrop-blur-md border-r border-border fixed h-full z-40 transition-colors duration-200"
-        data-testid="sidebar"
-      >
-        <div className="px-5 py-4 border-b border-border/80 flex items-center justify-between">
-          <Link to="/dashboard" className="focus:outline-none">
-            <BrandMark />
-          </Link>
-        </div>
-
-        <nav className="flex-1 px-3 py-3 overflow-y-auto space-y-2" aria-label="Main navigation">
-          <NavGroup
-            title="Overview"
-            items={coreItems}
-            location={location}
-            testIdPrefix="nav"
-          />
-          <NavGroup
-            title="Interactive & AI"
-            items={aiAndTools}
-            location={location}
-            testIdPrefix="nav"
-          />
-          {gamificationItems.length > 0 && (
-            <NavGroup
-              title="Social & Ranks"
-              items={gamificationItems}
-              location={location}
-              testIdPrefix="nav"
-            />
-          )}
-          {managementItems.length > 0 && (
-            <NavGroup
-              title="Management"
-              items={managementItems}
-              location={location}
-              testIdPrefix="nav"
-            />
-          )}
-        </nav>
-
-        <UserFooterCard user={user} logout={logout} testIdPrefix="sidebar" />
+    <div className="min-h-screen bg-background flex">
+      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-border bg-card z-30">
+        <SidebarContent testIdPrefix="nav" />
       </aside>
 
-      {/* Mobile Drawer */}
-      <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
-        <SheetContent
-          side="left"
-          className="p-0 w-80 bg-card border-r border-border flex flex-col gap-0"
-          data-testid="mobile-sidebar"
-        >
-          <div className="px-5 py-4 border-b border-border">
-            <Link to="/dashboard">
-              <BrandMark size={28} textClass="text-lg" />
-            </Link>
-          </div>
-          <nav className="flex-1 px-3 py-3 overflow-y-auto space-y-2">
-            <NavGroup
-              title="Overview"
-              items={coreItems}
-              location={location}
-              onNavigate={() => setMobileNavOpen(false)}
-              testIdPrefix="mobile-nav"
-            />
-            <NavGroup
-              title="Interactive & AI"
-              items={aiAndTools}
-              location={location}
-              onNavigate={() => setMobileNavOpen(false)}
-              testIdPrefix="mobile-nav"
-            />
-            {gamificationItems.length > 0 && (
-              <NavGroup
-                title="Social & Ranks"
-                items={gamificationItems}
-                location={location}
-                onNavigate={() => setMobileNavOpen(false)}
-                testIdPrefix="mobile-nav"
-              />
-            )}
-            {managementItems.length > 0 && (
-              <NavGroup
-                title="Management"
-                items={managementItems}
-                location={location}
-                onNavigate={() => setMobileNavOpen(false)}
-                testIdPrefix="mobile-nav"
-              />
-            )}
-          </nav>
-          <UserFooterCard user={user} logout={logout} testIdPrefix="mobile-sidebar" />
+      <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
+        <SheetContent side="left" className="p-0 w-72">
+          <SidebarContent onNavigate={() => setMobileOpen(false)} testIdPrefix="mobile-nav" />
         </SheetContent>
       </Sheet>
 
-      {/* Main Content Area */}
-      <div className="flex-1 lg:ml-[16rem] min-w-0 flex flex-col min-h-screen">
-        {/* Sticky Header */}
-        <header
-          className="bg-card/85 backdrop-blur-xl border-b border-border/80 px-4 sm:px-6 h-15 flex items-center justify-between sticky top-0 z-30 transition-colors duration-200"
-          data-testid="top-nav"
-        >
+      <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
+        <header className="sticky top-0 z-20 h-16 bg-card/90 backdrop-blur-md border-b border-border px-4 sm:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
-              onClick={() => setMobileNavOpen(true)}
-              className="lg:hidden p-2 -ml-2 rounded-xl text-foreground hover:bg-muted/80 transition-colors active:scale-95 border border-border/60"
-              data-testid="mobile-menu-button"
-              aria-label="Open navigation menu"
+              onClick={() => setMobileOpen(true)}
+              className="lg:hidden p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted"
+              aria-label="Open menu"
             >
-              <Menu size={19} strokeWidth={2} />
+              <Menu size={20} />
             </button>
-            <div className="lg:hidden">
-              <Link to="/dashboard">
-                <BrandMark size={26} textClass="text-base" showBadge={false} />
-              </Link>
-            </div>
-            {title && (
-              <div className="hidden lg:flex items-center gap-2 text-sm">
-                <span className="text-muted-foreground font-medium font-body">EduHive</span>
-                <ChevronRight size={14} className="text-muted-foreground/60" />
-                <h1 className="text-base font-bold tracking-tight text-foreground truncate font-heading">
+            <div className="min-w-0">
+              {title && (
+                <h1 className="text-base sm:text-lg font-heading font-bold text-foreground truncate">
                   {title}
                 </h1>
-              </div>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2.5">
-            <Link
-              to="/video-classroom"
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 hover:bg-emerald-500/20 transition-colors"
-            >
-              <span className="relative flex h-2 w-2">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-              </span>
-              <span>Live Room</span>
-            </Link>
-
-            <ThemeToggle />
-
-            <div
-              className={`flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl border transition-all ${
-                isStudentUser ? tier.bg : 'bg-muted/40 border-border'
-              }`}
-            >
-              <img
-                src={user?.picture || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80'}
-                alt=""
-                className="w-7 h-7 rounded-full ring-1 ring-border object-cover"
-              />
-              <div className="hidden sm:flex flex-col text-left">
-                <span className="text-xs font-semibold text-foreground truncate max-w-[8.5rem] font-heading leading-tight">
-                  {user?.name}
-                </span>
-                <span className="text-[10px] text-muted-foreground capitalize leading-none">
-                  {user?.role?.toLowerCase()}
-                </span>
-              </div>
-              {isStudentUser && (
-                <span className="text-[11px] font-bold tabular-nums px-2 py-0.5 rounded-md bg-primary text-primary-foreground shadow-lift-sm">
-                  {user?.points ?? 0}
-                </span>
+              )}
+              {subtitle && (
+                <p className="text-xs text-muted-foreground truncate hidden sm:block">
+                  {subtitle}
+                </p>
               )}
             </div>
           </div>
+
+          <div className="flex items-center gap-3">
+            <ThemeToggle />
+            <Link
+              to="/profile"
+              className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-border bg-background hover:bg-muted/60 text-xs font-medium text-foreground transition-colors"
+            >
+              <UserCircle size={15} className="text-muted-foreground" />
+              <span>{user?.name?.split(' ')[0]}</span>
+            </Link>
+          </div>
         </header>
 
-        {title && (
-          <div className="lg:hidden px-4 sm:px-6 pt-4">
-            <h1 className="text-xl font-bold tracking-tight text-foreground font-heading">
-              {title}
-            </h1>
-          </div>
-        )}
-
-        {/* Content with smooth animated entry */}
-        <motion.main
-          key={location.pathname}
-          initial={{ opacity: 0, y: 6 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.22, ease: easeOut }}
-          className="p-4 sm:p-6 md:p-8 flex-1"
-        >
+        <main className="flex-1 px-4 sm:px-8 py-6 sm:py-8 max-w-7xl w-full mx-auto">
           {children}
-        </motion.main>
+        </main>
       </div>
     </div>
   );

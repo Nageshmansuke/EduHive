@@ -21,6 +21,7 @@ import AdminUsers from './pages/AdminUsers';
 import AdminAnalytics from './pages/AdminAnalytics';
 import SummaryPanel from './pages/SummaryPanel';
 import About from './pages/About';
+import Profile from './pages/Profile';
 import RoleGuard from './components/RoleGuard';
 import './App.css';
 
@@ -37,7 +38,7 @@ function AppRouter() {
       <Route path="/courses" element={<ProtectedRoute><Courses /></ProtectedRoute>} />
       <Route path="/courses/:course_id" element={<ProtectedRoute><CourseDetail /></ProtectedRoute>} />
       <Route path="/leaderboard" element={<ProtectedRoute><RoleGuard allowedRoles={['STUDENT', 'ADMIN']}><Leaderboard /></RoleGuard></ProtectedRoute>} />
-      <Route path="/polls" element={<ProtectedRoute><RoleGuard allowedRoles={['STUDENT', 'ADMIN']}><Polls /></RoleGuard></ProtectedRoute>} />
+      <Route path="/polls" element={<ProtectedRoute><RoleGuard allowedRoles={['STUDENT', 'TEACHER', 'ADMIN']}><Polls /></RoleGuard></ProtectedRoute>} />
       <Route path="/video-classroom" element={<ProtectedRoute><VideoClassroom /></ProtectedRoute>} />
       <Route path="/ai-assistant" element={<ProtectedRoute><AIAssistant /></ProtectedRoute>} />
       <Route path="/teacher/courses" element={<ProtectedRoute><RoleGuard allowedRoles={['TEACHER', 'ADMIN']}><TeacherCourses /></RoleGuard></ProtectedRoute>} />
@@ -46,6 +47,7 @@ function AppRouter() {
       <Route path="/notes" element={<ProtectedRoute><StudyNotes /></ProtectedRoute>} />
       <Route path="/progress" element={<ProtectedRoute><RoleGuard allowedRoles={['STUDENT']}><ProgressTracking /></RoleGuard></ProtectedRoute>} />
       <Route path="/summary" element={<ProtectedRoute><SummaryPanel /></ProtectedRoute>} />
+      <Route path="/profile" element={<ProtectedRoute><Profile /></ProtectedRoute>} />
       <Route path="/admin/users" element={<ProtectedRoute><RoleGuard allowedRoles={['ADMIN']}><AdminUsers /></RoleGuard></ProtectedRoute>} />
       <Route path="/admin/analytics" element={<ProtectedRoute><RoleGuard allowedRoles={['ADMIN']}><AdminAnalytics /></RoleGuard></ProtectedRoute>} />
       <Route path="*" element={<Landing />} />

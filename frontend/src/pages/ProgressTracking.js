@@ -1,373 +1,161 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import axios from 'axios';
-import { useTheme } from 'next-themes';
-import { motion } from 'framer-motion';
-import AppLayout from '../components/AppLayout';
-import { LoadingState, EmptyState } from '../components/PageState';
 import { useAuth } from '../contexts/AuthContext';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LineChart, Line } from 'recharts';
-import { TrendingUp, Flame, BookOpen, Award, Clock, LineChart as LineChartIcon, CheckCircle2, Lock, Zap } from 'lucide-react';
+import AppLayout from '../components/AppLayout';
+import {
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid
+} from 'recharts';
+import { TrendingUp, Flame, Award, BookOpen, FileText } from 'lucide-react';
 
 const API_URL = process.env.REACT_APP_BACKEND_URL;
-const easeOut = [0.23, 1, 0.32, 1];
 
-const ALL_MILESTONES = [
-  { id: 'first_steps', name: 'First Steps', desc: 'Complete your first lesson module', points: 10 },
-  { id: 'bookworm', name: 'Bookworm', desc: 'Complete 5 courses or study guides', points: 50 },
-  { id: 'quiz_ace', name: 'Quiz Ace', desc: 'Score 100% on any AI-generated quiz', points: 20 },
-  { id: 'quiz_master', name: 'Quiz Master', desc: 'Complete 10 knowledge check quizzes', points: 100 },
-  { id: 'note_taker', name: 'Note Taker', desc: 'Publish a collaborative study note', points: 15 },
-  { id: 'streak_starter', name: 'Streak Starter', desc: 'Study 3 days in a row', points: 30 },
-  { id: 'streak_master', name: 'Streak Master', desc: 'Maintain a 7-day study streak', points: 75 }
-];
-
-const containerVariants = {
-  hidden: {},
-  show: { transition: { staggerChildren: 0.06 } }
-};
-const itemVariants = {
-  hidden: { opacity: 0, y: 8 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.28, ease: easeOut } }
+const BADGE_LABELS = {
+  first_steps: { title: 'First Steps', desc: 'Complete your first lesson' },
+  bookworm: { title: 'Bookworm', desc: 'Complete 10 lessons' },
+  quiz_ace: { title: 'Quiz Ace', desc: 'Score 100% on a quiz' },
+  quiz_master: { title: 'Quiz Master', desc: 'Attempt 5 quizzes' },
+  note_taker: { title: 'Note Taker', desc: 'Create 5 study notes' },
+  streak_starter: { title: 'Streak Starter', desc: 'Reach a 3-day streak' },
+  streak_master: { title: 'Streak Master', desc: 'Reach a 7-day streak' }
 };
 
-const ProgressTracking = () => {
+export default function ProgressTracking() {
   const { user } = useAuth();
-  const { resolvedTheme } = useTheme();
-  const isDark = resolvedTheme === 'dark';
   const [progress, setProgress] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  const fetchProgress = useCallback(async () => {
-    if (!user?.user_id) return;
-    setLoading(true);
-    try {
-      const res = await axios.get(
-        `${API_URL}/api/progress/user/${user.user_id}`,
-        { withCredentials: true }
-      );
-      setProgress(res.data);
-    } catch (error) {
-      console.error('Fetch progress error:', error);
-    } finally {
-      setLoading(false);
-    }
-  }, [user?.user_id]);
-
   useEffect(() => {
-    fetchProgress();
-  }, [fetchProgress]);
+    const load = async () => {
+      setLoading(true);
+      try {
+        const res = await axios.get(`${API_URL}/api/progress/user/${user.user_id}`, { withCredentials: true });
+        setProgress(res.data);
+      } catch (err) {
+        console.error('Progress load error:', err);
+      } finally {
+        setLoading(false);
+      }
+    };
+    if (user?.user_id) load();
+  }, [user]);
 
   if (loading) {
     return (
       <AppLayout title="Progress Tracking">
-        <LoadingState label="Loading your learning analytics..." />
+        <div className="eh-panel h-64 animate-pulse bg-muted/40" />
       </AppLayout>
     );
   }
 
-  if (!progress) {
-    return (
-      <AppLayout title="Progress Tracking">
-        <EmptyState
-          icon={LineChartIcon}
-          title="No progress recorded yet"
-          description="Start completing lessons, quizzes, or live class polls to track your progress."
-        />
-      </AppLayout>
-    );
-  }
+  const contentCompleted = progress?.content_completed || [];
+  const quizAttempts = progress?.quiz_attempts || [];
+  const badges = progress?.badges || [];
 
-  const totalStudySeconds = progress.total_study_time || 0;
-  const totalStudyHours = totalStudySeconds / 3600;
-
-  const stats = [
-    {
-      label: 'Total Study Time',
-      value: totalStudyHours >= 1
-        ? `${totalStudyHours.toFixed(1)} hrs`
-        : `${Math.round(totalStudySeconds / 60)} min`,
-      icon: Clock,
-      color: 'text-primary bg-primary/10'
-    },
-    {
-      label: 'Lessons Completed',
-      value: progress.content_completed?.length || 0,
-      icon: BookOpen,
-      color: 'text-secondary bg-secondary/10'
-    },
-    {
-      label: 'Quizzes Taken',
-      value: progress.quiz_attempts?.length || 0,
-      icon: TrendingUp,
-      color: 'text-amber-500 bg-amber-500/10'
-    },
-    {
-      label: 'Active Study Streak',
-      value: `${progress.streak_days || 0} days`,
-      icon: Flame,
-      color: 'text-rose-500 bg-rose-500/10'
-    }
-  ];
-
-  const quizScores = (progress.quiz_attempts || []).map((quiz, idx) => ({
+  const quizChartData = quizAttempts.map((q, idx) => ({
     name: `Quiz ${idx + 1}`,
-    score: Math.round((quiz.score / quiz.total_questions) * 100)
+    accuracy: q.total_questions ? Math.round((q.score / q.total_questions) * 100) : 0
   }));
 
-  const studyTimeData = (() => {
-    const days = [];
-    const dayFormatter = new Intl.DateTimeFormat('en-US', { weekday: 'short' });
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date();
-      d.setHours(0, 0, 0, 0);
-      d.setDate(d.getDate() - i);
-      days.push({ date: d, name: dayFormatter.format(d), seconds: 0 });
-    }
-
-    (progress.content_completed || []).forEach((item) => {
-      if (!item.completed_at) return;
-      const completedDate = new Date(item.completed_at);
-      completedDate.setHours(0, 0, 0, 0);
-      const bucket = days.find((d) => d.date.getTime() === completedDate.getTime());
-      if (bucket) bucket.seconds += item.time_spent || 0;
-    });
-
-    return days.map((d) => ({ name: d.name, hours: +(d.seconds / 3600).toFixed(2) }));
-  })();
-  const hasStudyTimeData = studyTimeData.some((d) => d.hours > 0);
-
-  const earnedBadges = new Set(progress.badges || []);
-
-  const chartGrid = isDark ? '#27272a' : '#e4e4e7';
-  const chartTick = isDark ? '#a1a1aa' : '#71717a';
-  const tooltipBg = isDark ? '#18181b' : '#ffffff';
-  const tooltipBorder = isDark ? '#27272a' : '#e4e4e7';
-  const honey = '#f59e0b';
-  const teal = '#14b8a6';
-
-  const tooltipStyle = {
-    backgroundColor: tooltipBg,
-    border: `1px solid ${tooltipBorder}`,
-    borderRadius: 12,
-    fontFamily: 'IBM Plex Sans, sans-serif',
-    fontSize: 12,
-    boxShadow: '0 8px 24px -4px rgba(0, 0, 0, 0.15)'
-  };
-  const tickStyle = { fill: chartTick, fontSize: 11, fontFamily: 'IBM Plex Sans, sans-serif' };
+  const avgAccuracy = quizChartData.length
+    ? Math.round(quizChartData.reduce((s, d) => s + d.accuracy, 0) / quizChartData.length)
+    : 0;
 
   return (
-    <AppLayout title="Progress Tracking">
-      <div className="max-w-6xl mx-auto space-y-8">
-        
-        {/* Header */}
-        <motion.div
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.3, ease: easeOut }}
-          className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3"
-        >
-          <div>
-            <div className="flex items-center gap-2 mb-1.5">
-              <span className="eh-badge-honey text-[10px]">Academic Analytics</span>
+    <AppLayout
+      title="Learning Progress & Milestones"
+      subtitle="Real-time analytics calculated from your completed lessons, quizzes, notes, and streaks"
+    >
+      <div className="space-y-8">
+        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="eh-panel p-5">
+            <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              <span>Lessons Completed</span>
+              <BookOpen size={16} className="text-primary" />
             </div>
-            <h2 className="text-2xl sm:text-3xl font-extrabold font-heading tracking-tight text-foreground">
-              Learning Mastery & Achievements
-            </h2>
-            <p className="text-xs sm:text-sm text-muted-foreground font-body mt-1">
-              Visualize your daily learning rhythm, quiz accuracy, and milestone rewards.
-            </p>
+            <p className="text-3xl font-heading font-bold mt-2">{contentCompleted.length}</p>
+            <p className="text-xs text-muted-foreground mt-1">{progress?.total_study_time || 0} mins tracked</p>
           </div>
-          {progress.last_activity && (
-            <div className="text-xs text-muted-foreground font-body bg-muted/50 px-3 py-1.5 rounded-lg border border-border/60">
-              Last study session: {new Date(progress.last_activity).toLocaleDateString()}
+          <div className="eh-panel p-5">
+            <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              <span>Quiz Accuracy</span>
+              <TrendingUp size={16} className="text-primary" />
             </div>
-          )}
-        </motion.div>
-
-        {/* Stats Grid */}
-        <motion.div
-          variants={containerVariants}
-          initial="hidden"
-          animate="show"
-          className="grid grid-cols-2 lg:grid-cols-4 gap-3.5"
-        >
-          {stats.map((stat, idx) => {
-            const Icon = stat.icon;
-            return (
-              <motion.div
-                key={idx}
-                variants={itemVariants}
-                className="eh-card-glow rounded-2xl p-5 shadow-lift-sm"
-              >
-                <div className="flex items-center justify-between mb-3">
-                  <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${stat.color}`}>
-                    <Icon size={17} strokeWidth={2} />
-                  </span>
-                </div>
-                <p className="text-2xl font-extrabold font-heading tracking-tight tabular-nums text-foreground">
-                  {stat.value}
-                </p>
-                <p className="text-xs font-medium text-muted-foreground font-body mt-1">{stat.label}</p>
-              </motion.div>
-            );
-          })}
-        </motion.div>
-
-        {/* Performance Charts */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {quizScores.length > 0 && (
-            <motion.div
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.28, ease: easeOut }}
-              className="eh-card-glow rounded-2xl p-5 sm:p-6 shadow-lift-sm"
-            >
-              <div className="flex items-center justify-between mb-4">
-                <div>
-                  <h3 className="eh-section-title">Quiz Performance</h3>
-                  <p className="text-xs text-muted-foreground font-body">Accuracy percentage over recent quizzes</p>
-                </div>
-                <span className="eh-badge-honey text-[10px]">AI Tested</span>
-              </div>
-              <ResponsiveContainer width="100%" height={260}>
-                <BarChart data={quizScores}>
-                  <CartesianGrid strokeDasharray="3 3" stroke={chartGrid} vertical={false} />
-                  <XAxis dataKey="name" tick={tickStyle} axisLine={{ stroke: chartGrid }} tickLine={{ stroke: chartGrid }} />
-                  <YAxis domain={[0, 100]} tick={tickStyle} axisLine={{ stroke: chartGrid }} tickLine={{ stroke: chartGrid }} />
-                  <Tooltip
-                    formatter={(value) => `${value}%`}
-                    contentStyle={tooltipStyle}
-                    labelStyle={{ color: chartTick, fontWeight: 700 }}
-                    cursor={{ fill: isDark ? 'rgba(245,158,11,0.08)' : 'rgba(245,158,11,0.06)' }}
-                  />
-                  <Bar dataKey="score" fill={honey} radius={[6, 6, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </motion.div>
-          )}
-
-          <motion.div
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.28, delay: 0.04, ease: easeOut }}
-            className="eh-card-glow rounded-2xl p-5 sm:p-6 shadow-lift-sm"
-          >
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h3 className="eh-section-title">Last 7 Days Study Time</h3>
-                <p className="text-xs text-muted-foreground font-body">Hours spent inside lessons and workshops</p>
-              </div>
-              <span className="eh-badge-teal text-[10px]">Daily Rhythm</span>
+            <p className="text-3xl font-heading font-bold mt-2">{quizAttempts.length ? `${avgAccuracy}%` : '—'}</p>
+            <p className="text-xs text-muted-foreground mt-1">{quizAttempts.length} quizzes attempted</p>
+          </div>
+          <div className="eh-panel p-5">
+            <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              <span>Study Streak</span>
+              <Flame size={16} className="text-amber-500" />
             </div>
-            {hasStudyTimeData ? (
-              <ResponsiveContainer width="100%" height={260}>
-                <LineChart data={studyTimeData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke={chartGrid} vertical={false} />
-                  <XAxis dataKey="name" tick={tickStyle} axisLine={{ stroke: chartGrid }} tickLine={{ stroke: chartGrid }} />
-                  <YAxis tick={tickStyle} axisLine={{ stroke: chartGrid }} tickLine={{ stroke: chartGrid }} />
-                  <Tooltip
-                    formatter={(value) => `${value} hrs`}
-                    contentStyle={tooltipStyle}
-                    labelStyle={{ color: chartTick, fontWeight: 700 }}
-                    cursor={{ stroke: teal, strokeWidth: 1, strokeDasharray: '4 4' }}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="hours"
-                    stroke={teal}
-                    strokeWidth={2.5}
-                    dot={{ fill: teal, r: 4, strokeWidth: 0 }}
-                    activeDot={{ r: 6, fill: teal, stroke: tooltipBg, strokeWidth: 2 }}
-                  />
-                </LineChart>
-              </ResponsiveContainer>
-            ) : (
-              <div className="h-[260px] flex flex-col items-center justify-center text-xs text-muted-foreground text-center px-6">
-                <Clock size={28} className="text-muted-foreground/40 mb-2" />
-                <p className="font-semibold text-foreground">No study sessions logged this week</p>
-                <p>Complete course modules or participate in live class to see your activity graph.</p>
-              </div>
-            )}
-          </motion.div>
+            <p className="text-3xl font-heading font-bold mt-2">{progress?.streak_days || 0} days</p>
+            <p className="text-xs text-muted-foreground mt-1">Keep learning daily</p>
+          </div>
+          <div className="eh-panel p-5">
+            <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              <span>Notes Created</span>
+              <FileText size={16} className="text-primary" />
+            </div>
+            <p className="text-3xl font-heading font-bold mt-2">{progress?.notes_created || 0}</p>
+            <p className="text-xs text-muted-foreground mt-1">{badges.length} badges earned</p>
+          </div>
         </div>
 
-        {/* Milestones & Badges Center */}
-        <motion.div
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.28, ease: easeOut }}
-          className="eh-card-glow rounded-2xl p-6 shadow-lift-sm"
-        >
-          <div className="flex items-center justify-between mb-5">
-            <div>
-              <h3 className="eh-section-title flex items-center gap-2">
-                <Award size={18} className="text-primary" />
-                Platform Milestones & Badges
-              </h3>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Earn verified badges that raise your leaderboard standing
-              </p>
+        {/* Quiz Accuracy Trend */}
+        <div className="eh-panel p-6 space-y-4">
+          <h2 className="eh-section-title">Quiz Accuracy Trend</h2>
+          {quizChartData.length === 0 ? (
+            <p className="text-sm text-muted-foreground py-8 text-center">
+              No quiz attempts recorded yet. Complete quizzes to see your accuracy trend.
+            </p>
+          ) : (
+            <div className="h-64">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={quizChartData}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                  <XAxis dataKey="name" tick={{ fontSize: 12 }} />
+                  <YAxis domain={[0, 100]} tick={{ fontSize: 12 }} />
+                  <Tooltip />
+                  <Area type="monotone" dataKey="accuracy" stroke="hsl(var(--primary))" fill="hsl(var(--primary) / 0.15)" strokeWidth={2} />
+                </AreaChart>
+              </ResponsiveContainer>
             </div>
-            <span className="eh-badge-honey text-xs font-bold">
-              {earnedBadges.size} / {ALL_MILESTONES.length} Unlocked
-            </span>
-          </div>
+          )}
+        </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5">
-            {ALL_MILESTONES.map((badge) => {
-              const isUnlocked = earnedBadges.has(badge.id);
+        {/* Badges */}
+        <div className="eh-panel p-6 space-y-4">
+          <h2 className="eh-section-title">Achievements & Badges</h2>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {Object.entries(BADGE_LABELS).map(([id, info]) => {
+              const earned = badges.includes(id);
               return (
                 <div
-                  key={badge.id}
-                  className={`rounded-xl p-4 border transition-all ${
-                    isUnlocked
-                      ? 'border-primary/40 bg-primary/5 shadow-lift-sm ring-1 ring-primary/20'
-                      : 'border-border/60 bg-muted/30 opacity-70'
+                  key={id}
+                  className={`p-4 rounded-xl border ${
+                    earned ? 'border-primary/40 bg-primary/5' : 'border-border bg-muted/30 opacity-60'
                   }`}
                 >
-                  <div className="flex items-center justify-between mb-2.5">
-                    <span
-                      className={`flex h-9 w-9 items-center justify-center rounded-xl ${
-                        isUnlocked
-                          ? 'bg-primary text-primary-foreground shadow-lift-sm'
-                          : 'bg-muted text-muted-foreground'
-                      }`}
-                    >
-                      {isUnlocked ? <Award size={16} strokeWidth={2.4} /> : <Lock size={15} />}
-                    </span>
-                    <span
-                      className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
-                        isUnlocked ? 'bg-primary/20 text-primary' : 'bg-muted text-muted-foreground'
-                      }`}
-                    >
-                      +{badge.points} XP
+                  <div className="flex items-center justify-between mb-2">
+                    <Award size={18} className={earned ? 'text-primary' : 'text-muted-foreground'} />
+                    <span className={earned ? 'eh-badge-emerald text-[10px]' : 'eh-badge-slate text-[10px]'}>
+                      {earned ? 'Earned' : 'Locked'}
                     </span>
                   </div>
-                  <h4 className="text-sm font-bold font-heading text-foreground mb-1">
-                    {badge.name}
-                  </h4>
-                  <p className="text-xs text-muted-foreground font-body leading-relaxed">
-                    {badge.desc}
-                  </p>
-                  <div className="mt-3 pt-2 border-t border-border/40 flex items-center justify-between text-[11px]">
-                    <span className={isUnlocked ? 'text-primary font-bold flex items-center gap-1' : 'text-muted-foreground'}>
-                      {isUnlocked ? (
-                        <>
-                          <CheckCircle2 size={12} /> Unlocked
-                        </>
-                      ) : (
-                        'Locked'
-                      )}
-                    </span>
-                  </div>
+                  <h4 className="font-heading font-semibold text-sm">{info.title}</h4>
+                  <p className="text-xs text-muted-foreground mt-1">{info.desc}</p>
                 </div>
               );
             })}
           </div>
-        </motion.div>
+        </div>
       </div>
     </AppLayout>
   );
-};
-
-export default ProgressTracking;
+}

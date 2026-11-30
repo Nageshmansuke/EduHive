@@ -1,13 +1,16 @@
 import express from 'express';
-import jwt from 'jsonwebtoken';
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import User from '../models/User.js';
 import UserSession from '../models/UserSession.js';
-import { verifyToken } from '../middleware/auth.js';
+import { verifyToken, generateCsrfToken, extractBearerToken } from '../middleware/auth.js';
+import { signSessionToken } from '../config/jwt.js';
+import { validate } from '../middleware/validate.js';
+import { authMutationLimiter } from '../middleware/rateLimiters.js';
+import { loginBodySchema, registerBodySchema } from '../schemas/validation.js';
 
 const router = express.Router();
 
-const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key';
 const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const isProduction = process.env.NODE_ENV === 'production';
 
@@ -26,12 +29,21 @@ const sessionCookieOptions = (maxAge) => ({
   path: '/'
 });
 
+const csrfCookieOptions = (maxAge) => ({
+  httpOnly: false,
+  secure: isProduction,
+  sameSite: isProduction ? 'none' : 'lax',
+  maxAge,
+  path: '/'
+});
+
 const issueSession = async (user, res, status) => {
-  const token = jwt.sign(
-    { user_id: user.user_id, email: user.email, role: user.role },
-    JWT_SECRET,
-    { expiresIn: '7d' }
-  );
+  const token = signSessionToken({
+    user_id: user.user_id,
+    email: user.email,
+    role: user.role,
+    jti: crypto.randomUUID()
+  });
 
   const expiresAt = new Date(Date.now() + SESSION_MAX_AGE_MS);
 
@@ -47,6 +59,7 @@ const issueSession = async (user, res, status) => {
   });
 
   res.cookie('session_token', token, sessionCookieOptions(SESSION_MAX_AGE_MS));
+  res.cookie('csrf_token', generateCsrfToken(), csrfCookieOptions(SESSION_MAX_AGE_MS));
 
   const isStudent = user.role === 'STUDENT';
   const userResponse = {
@@ -59,36 +72,21 @@ const issueSession = async (user, res, status) => {
     tier: isStudent ? (user.tier || 'BRONZE') : null
   };
 
-  return res.status(status).json({ user: userResponse });
+  return res.status(status).json({ user: userResponse, token });
 };
 
-router.post('/register', async (req, res) => {
+router.post('/register', authMutationLimiter, validate({ body: registerBodySchema }), async (req, res, next) => {
   try {
-    const { email, password, name, role } = req.body;
+    const { email, password, name } = req.body;
 
-    if (!email || !password || !name) {
-      return res.status(400).json({ error: 'Email, password, and name are required' });
-    }
-
-    if (!EMAIL_REGEX.test(email)) {
-      return res.status(400).json({ error: 'Please enter a valid email address' });
-    }
-
-    if (password.length < 8) {
-      return res.status(400).json({ error: 'Password must be at least 8 characters long' });
-    }
-
-    if (!name.trim()) {
-      return res.status(400).json({ error: 'Name is required' });
-    }
-
-    // Never trust a client-supplied ADMIN role - see SELF_REGISTER_ROLES above.
-    const userRole = SELF_REGISTER_ROLES.includes(role) ? role : 'STUDENT';
+    // Public registration always assigns STUDENT; any client-supplied role
+    // (including ADMIN or TEACHER) is ignored/discarded.
+    const userRole = 'STUDENT';
 
     // Check if user already exists
     const existingUser = await User.findOne({ email: email.toLowerCase().trim() });
     if (existingUser) {
-      return res.status(400).json({ error: 'Email already registered' });
+      return res.status(409).json({ error: 'Email already registered' });
     }
 
     // Create new user (model will hash password in pre-save hook).
@@ -106,18 +104,13 @@ router.post('/register', async (req, res) => {
 
     return issueSession(user, res, 201);
   } catch (error) {
-    console.error('Registration error:', error);
-    return res.status(500).json({ error: 'Registration failed' });
+    return next(error);
   }
 });
 
-router.post('/login', async (req, res) => {
+router.post('/login', authMutationLimiter, validate({ body: loginBodySchema }), async (req, res, next) => {
   try {
     const { email, password } = req.body;
-
-    if (!email || !password) {
-      return res.status(400).json({ error: 'Email and password are required' });
-    }
 
     // Find user
     const user = await User.findOne({ email: email.toLowerCase().trim() });
@@ -131,14 +124,21 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
+    if (user.is_blocked) {
+      return res.status(403).json({
+        error: user.blocked_reason
+          ? `Account suspended: ${user.blocked_reason}`
+          : 'Your account has been suspended by an administrator.'
+      });
+    }
+
     return issueSession(user, res, 200);
   } catch (error) {
-    console.error('Login error:', error);
-    return res.status(500).json({ error: 'Login failed' });
+    return next(error);
   }
 });
 
-router.get('/me', verifyToken, async (req, res) => {
+router.get('/me', verifyToken, async (req, res, next) => {
   try {
     const isStudent = req.user.role === 'STUDENT';
     const userResponse = {
@@ -147,30 +147,39 @@ router.get('/me', verifyToken, async (req, res) => {
       name: req.user.name,
       picture: req.user.picture,
       role: req.user.role,
+      bio: req.user.bio || '',
+      institution: req.user.institution || '',
+      subject_specialty: req.user.subject_specialty || '',
+      preferences: req.user.preferences || { email_notifications: true, study_reminders: true },
+      is_blocked: !!req.user.is_blocked,
       points: isStudent ? (req.user.points || 0) : null,
-      tier: isStudent ? (req.user.tier || 'BRONZE') : null
+      tier: isStudent ? (req.user.tier || 'BRONZE') : null,
+      created_at: req.user.created_at
     };
+    if (!req.cookies?.csrf_token) {
+      res.cookie('csrf_token', generateCsrfToken(), csrfCookieOptions(SESSION_MAX_AGE_MS));
+    }
+
     return res.status(200).json(userResponse);
   } catch (error) {
-    console.error('Get user error:', error);
-    return res.status(500).json({ error: 'Failed to get user data' });
+    return next(error);
   }
 });
 
-router.post('/logout', verifyToken, async (req, res) => {
+router.post('/logout', verifyToken, async (req, res, next) => {
   try {
-    const token = req.cookies?.session_token || req.headers.authorization?.replace('Bearer ', '');
+    const token = extractBearerToken(req.headers.authorization) || req.cookies?.session_token;
     
     if (token) {
       await UserSession.deleteOne({ session_token: token });
     }
 
     res.clearCookie('session_token', sessionCookieOptions(0));
+    res.clearCookie('csrf_token', csrfCookieOptions(0));
 
     return res.status(200).json({ message: 'Logged out successfully' });
   } catch (error) {
-    console.error('Logout error:', error);
-    return res.status(500).json({ error: 'Failed to logout' });
+    return next(error);
   }
 });
 

@@ -4,16 +4,19 @@ import { Server } from 'socket.io';
 import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
-import rateLimit from 'express-rate-limit';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
  
-import { connectDatabase } from './config/database.js';
-import { errorHandler } from './middleware/errorHandler.js';
+import mongoose, { connectDatabase } from './config/database.js';
+import { getJwtSecret } from './config/jwt.js';
+import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { globalLimiter } from './middleware/rateLimiters.js';
+import { verifyToken, verifyCsrf } from './middleware/auth.js';
 import { socketAuthMiddleware } from './middleware/socketAuth.js';
 import { handleVideoChat } from './sockets/videoChat.js';
-import { uploadsDir } from './middleware/upload.js';
+import { uploadsDir, serveProtectedUpload } from './middleware/upload.js';
+import { createGracefulShutdown } from './utils/shutdown.js';
 
 import authRoutes from './routes/auth.js';
 import userRoutes from './routes/users.js';
@@ -27,6 +30,7 @@ import sessionChatRoutes from './routes/sessionChat.js';
 import notesRoutes from './routes/notes.js';
 import adminRoutes from './routes/admin.js';
 import progressRoutes from './routes/progress.js';
+import liveSessionRoutes from './routes/liveSessions.js';
 
 dotenv.config();
 
@@ -35,9 +39,11 @@ const __dirname = path.dirname(__filename);
 
 const isProduction = process.env.NODE_ENV === 'production';
 
-// Fail fast in production if critical secrets were left at insecure defaults.
-if (isProduction && (!process.env.JWT_SECRET || process.env.JWT_SECRET === 'your-secret-key')) {
-  console.error('FATAL: JWT_SECRET is not set (or uses the insecure default) in production.');
+// Fail fast if JWT_SECRET is missing or left at an insecure default.
+try {
+  getJwtSecret();
+} catch (err) {
+  console.error(err.message);
   process.exit(1);
 }
 
@@ -64,7 +70,9 @@ const corsOriginHandler = (origin, callback) => {
   if (!origin || allowedOrigins.includes(origin)) {
     return callback(null, true);
   }
-  return callback(new Error(`Origin ${origin} not allowed by CORS`));
+  const err = new Error(`Origin ${origin} not allowed by CORS`);
+  err.status = 403;
+  return callback(err);
 };
 
 const app = express();
@@ -88,74 +96,82 @@ app.use(cors({
   origin: corsOriginHandler,
   credentials: true,
   methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Session-ID']
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Session-ID', 'X-CSRF-Token'],
+  exposedHeaders: ['X-Page', 'X-Limit', 'X-Has-More']
 }));
 
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 1000,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: 'Too many requests from this IP, please try again later.'
+const DB_STATE_LABELS = {
+  0: 'disconnected',
+  1: 'connected',
+  2: 'connecting',
+  3: 'disconnecting'
+};
+
+export const getHealthStatus = (readyState = mongoose.connection.readyState) => {
+  const isConnected = readyState === 1;
+  return {
+    statusCode: isConnected ? 200 : 503,
+    body: {
+      status: isConnected ? 'healthy' : 'unhealthy',
+      service: 'Eduvi Backend',
+      database: DB_STATE_LABELS[readyState] || 'disconnected',
+      timestamp: new Date().toISOString()
+    }
+  };
+};
+
+app.get('/api/health', (req, res) => {
+  const { statusCode, body } = getHealthStatus();
+  res.status(statusCode).json(body);
 });
 
-// Tighter limiter specifically for auth endpoints to slow down credential
-// stuffing / brute-force attempts without affecting normal API usage.
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 30,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: 'Too many authentication attempts, please try again later.'
-});
+const defaultJsonParser = express.json({ limit: process.env.BODY_LIMIT || '2mb' });
+const whiteboardJsonParser = express.json({ limit: process.env.WHITEBOARD_BODY_LIMIT || '15mb' });
+const defaultUrlParser = express.urlencoded({ extended: true, limit: process.env.BODY_LIMIT || '2mb' });
+const whiteboardUrlParser = express.urlencoded({ extended: true, limit: process.env.WHITEBOARD_BODY_LIMIT || '15mb' });
 
-// AI routes proxy to a metered/costly external API (or do heavier local
-// work in mock mode) - a dedicated limiter keeps a single user/IP from
-// running up API costs or starving other requests.
-const aiLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 60,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: 'Too many AI requests, please slow down and try again shortly.'
-});
-
-app.use(limiter);
-app.use(express.json({ limit: process.env.BODY_LIMIT || '15mb' }));
-app.use(express.urlencoded({ extended: true, limit: process.env.BODY_LIMIT || '15mb' }));
+app.use(globalLimiter);
+app.use((req, res, next) =>
+  req.path.startsWith('/api/whiteboard')
+    ? whiteboardJsonParser(req, res, next)
+    : defaultJsonParser(req, res, next)
+);
+app.use((req, res, next) =>
+  req.path.startsWith('/api/whiteboard')
+    ? whiteboardUrlParser(req, res, next)
+    : defaultUrlParser(req, res, next)
+);
 app.use(cookieParser());
+app.use(verifyCsrf);
 
-app.use('/uploads', express.static(uploadsDir));
+app.use('/uploads/avatars', express.static(path.join(uploadsDir, 'avatars')), (req, res) => {
+  res.status(404).json({ error: 'Avatar not found' });
+});
+app.get('/uploads/*', verifyToken, serveProtectedUpload);
 
 app.use((req, res, next) => {
   req.io = io;
   next();
 });
 
-app.get('/api/health', (req, res) => {
-  res.status(200).json({ 
-    status: 'healthy', 
-    service: 'Eduvi Backend',
-    timestamp: new Date().toISOString()
-  });
-});
-
-app.use('/api/auth', authLimiter, authRoutes);
+app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/courses', courseRoutes);
 app.use('/api/content', contentRoutes);
 app.use('/api/polls', pollRoutes);
 app.use('/api/leaderboard', leaderboardRoutes);
-app.use('/api/ai', aiLimiter, aiRoutes);
+app.use('/api/ai', aiRoutes);
 app.use('/api/whiteboard', whiteboardRoutes);
 app.use('/api/session-chat', sessionChatRoutes);
 app.use('/api/notes', notesRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/progress', progressRoutes);
+app.use('/api/live-sessions', liveSessionRoutes);
 
 io.use(socketAuthMiddleware);
 handleVideoChat(io);
 
+app.use(notFoundHandler);
 app.use(errorHandler);
 
 const PORT = process.env.PORT || 8001;
@@ -202,5 +218,14 @@ if (process.env.VERCEL) {
 } else {
   startServer();
 }
+
+const gracefulShutdown = createGracefulShutdown({
+  httpServer,
+  io,
+  mongoose
+});
+
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 
 export default app;

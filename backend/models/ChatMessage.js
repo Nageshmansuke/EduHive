@@ -3,13 +3,11 @@ import mongoose from 'mongoose';
 const chatMessageSchema = new mongoose.Schema({
   session_id: {
     type: String,
-    required: true,
-    index: true
+    required: true
   },
   user_id: {
     type: String,
-    required: true,
-    index: true
+    required: true
   },
   role: {
     type: String,
@@ -27,6 +25,7 @@ const chatMessageSchema = new mongoose.Schema({
 });
 
 chatMessageSchema.index({ session_id: 1, created_at: 1 });
+chatMessageSchema.index({ user_id: 1, created_at: 1 });
 
 const ChatMessage = mongoose.model('ChatMessage', chatMessageSchema);
 export default ChatMessage;

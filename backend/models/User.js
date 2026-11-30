@@ -6,8 +6,7 @@ const userSchema = new mongoose.Schema({
   user_id: {
     type: String,
     default: () => `user_${uuidv4().replace(/-/g, '').substring(0, 12)}`,
-    unique: true,
-    index: true
+    unique: true
   },
   email: {
     type: String,
@@ -44,6 +43,30 @@ const userSchema = new mongoose.Schema({
     default: null
   },
   google_id: String,
+  is_blocked: {
+    type: Boolean,
+    default: false
+  },
+  blocked_reason: {
+    type: String,
+    default: ''
+  },
+  bio: {
+    type: String,
+    default: ''
+  },
+  institution: {
+    type: String,
+    default: ''
+  },
+  subject_specialty: {
+    type: String,
+    default: ''
+  },
+  preferences: {
+    email_notifications: { type: Boolean, default: true },
+    study_reminders: { type: Boolean, default: true }
+  },
   created_at: {
     type: Date,
     default: () => new Date()
@@ -79,6 +102,9 @@ userSchema.methods.updateTier = function() {
   else if (points >= 500) this.tier = 'SILVER';
   else this.tier = 'BRONZE';
 };
+
+userSchema.index({ role: 1, user_id: 1 });
+userSchema.index({ created_at: -1 });
 
 const User = mongoose.model('User', userSchema);
 export default User;

@@ -1,5 +1,7 @@
 import React, { createContext, useState, useContext, useCallback, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
+import { setAuthToken, clearAuthToken } from '../lib/authToken';
 
 const AuthContext = createContext();
 
@@ -14,6 +16,7 @@ export const useAuth = () => {
 };
 
 export const AuthProvider = ({ children }) => {
+  const navigate = useNavigate();
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
@@ -27,6 +30,7 @@ export const AuthProvider = ({ children }) => {
       setUser(response.data);
       setIsAuthenticated(true);
     } catch (error) {
+      clearAuthToken();
       setUser(null);
       setIsAuthenticated(false);
     } finally {
@@ -46,10 +50,13 @@ export const AuthProvider = ({ children }) => {
         { email, password, name, role },
         { withCredentials: true }
       );
-      
+
+      if (response.data?.token) {
+        setAuthToken(response.data.token);
+      }
       setUser(response.data.user);
       setIsAuthenticated(true);
-      window.location.href = '/dashboard';
+      navigate('/dashboard', { replace: true });
       return response.data;
     } catch (error) {
       const errorMessage = error.response?.data?.error || 'Registration failed';
@@ -66,10 +73,13 @@ export const AuthProvider = ({ children }) => {
         { email, password },
         { withCredentials: true }
       );
-      
+
+      if (response.data?.token) {
+        setAuthToken(response.data.token);
+      }
       setUser(response.data.user);
       setIsAuthenticated(true);
-      window.location.href = '/dashboard';
+      navigate('/dashboard', { replace: true });
       return response.data;
     } catch (error) {
       const errorMessage = error.response?.data?.error || 'Login failed';
@@ -86,10 +96,11 @@ export const AuthProvider = ({ children }) => {
     } catch (error) {
       console.error('Logout error:', error);
     } finally {
+      clearAuthToken();
       setUser(null);
       setIsAuthenticated(false);
       setError(null);
-      window.location.href = '/';
+      navigate('/', { replace: true });
     }
   };
 

@@ -1,22 +1,19 @@
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import WhiteboardSession from '../models/WhiteboardSession.js';
+import Course from '../models/Course.js';
+import Enrollment from '../models/Enrollment.js';
 import { verifyToken } from '../middleware/auth.js';
-import { updateWhiteboardPermission, persistWhiteboardActions } from '../sockets/videoChat.js';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import { canAccessCourseScope } from '../services/accessService.js';
+import { snapshotsDir, unlinkUploadIfUnused } from '../middleware/upload.js';
+import {
+  updateWhiteboardPermission,
+  persistWhiteboardActions,
+  clearWhiteboardState
+} from '../services/whiteboardState.js';
 
 const router = express.Router();
-
-const snapshotsDir = process.env.VERCEL
-  ? path.join('/tmp', 'eduhive-uploads', 'snapshots')
-  : path.join(__dirname, '../uploads/snapshots');
-if (!fs.existsSync(snapshotsDir)) {
-  fs.mkdirSync(snapshotsDir, { recursive: true });
-}
 
 const MAX_ACTIONS_PAYLOAD = 3000;
 
@@ -29,31 +26,59 @@ const canEditBoard = (session, user) => {
   return !!participant?.can_draw;
 };
 
-router.get('/', verifyToken, async (req, res) => {
+router.get('/', verifyToken, async (req, res, next) => {
   try {
+    let query = {};
+    if (req.user.role === 'STUDENT') {
+      const enrollments = await Enrollment.find({ user_id: req.user.user_id }, { course_id: 1 });
+      const courseIds = enrollments.map((e) => e.course_id);
+      query = {
+        $or: [
+          { course_id: null },
+          { course_id: { $exists: false } },
+          { created_by: req.user.user_id },
+          { course_id: { $in: courseIds } }
+        ]
+      };
+    } else if (req.user.role === 'TEACHER') {
+      const courses = await Course.find({ instructor_id: req.user.user_id }, { course_id: 1 });
+      const courseIds = courses.map((c) => c.course_id);
+      query = {
+        $or: [
+          { course_id: null },
+          { course_id: { $exists: false } },
+          { created_by: req.user.user_id },
+          { course_id: { $in: courseIds } }
+        ]
+      };
+    }
+
     // Omit heavy actions arrays from lobby listing.
-    const sessions = await WhiteboardSession.find({}, { _id: 0, actions: 0 }).sort({ created_at: -1 });
+    const sessions = await WhiteboardSession.find(query, { _id: 0, actions: 0 }).sort({ created_at: -1 }).limit(100);
     return res.status(200).json(sessions);
   } catch (error) {
-    console.error('Get whiteboard sessions error:', error);
-    return res.status(500).json({ error: 'Failed to fetch sessions' });
+    return next(error);
   }
 });
 
-router.get('/:session_id', verifyToken, async (req, res) => {
+router.get('/:session_id', verifyToken, async (req, res, next) => {
   try {
     const session = await WhiteboardSession.findOne({ session_id: req.params.session_id }, { _id: 0 });
     if (!session) return res.status(404).json({ error: 'Session not found' });
+
+    if (!(await canAccessCourseScope(session.course_id, session.created_by, req.user))) {
+      return res.status(403).json({ error: 'Not authorized to access this whiteboard' });
+    }
+
     return res.status(200).json(session);
   } catch (error) {
-    console.error('Get whiteboard session error:', error);
-    return res.status(500).json({ error: 'Failed to fetch session' });
+    return next(error);
   }
 });
 
 // Any authenticated user (teacher or student) may create a whiteboard.
 // Creator becomes the owner/host with draw authority.
-router.post('/', verifyToken, async (req, res) => {
+router.post('/', verifyToken, async (req, res, next) => {
   try {
     const { name, course_id } = req.body;
     const session = new WhiteboardSession({
@@ -69,16 +94,15 @@ router.post('/', verifyToken, async (req, res) => {
       }]
     });
     await session.save();
-    const saved = await WhiteboardSession.findOne({ session_id: session.session_id }, { _id: 0, actions: 0 });
+    const { _id, actions, ...saved } = session.toObject();
     return res.status(201).json(saved);
   } catch (error) {
-    console.error('Create whiteboard session error:', error);
-    return res.status(500).json({ error: 'Failed to create session' });
+    return next(error);
   }
 });
 
 // Persist stroke history. Only owner or users with draw authority may save.
-router.put('/:session_id/actions', verifyToken, async (req, res) => {
+router.put('/:session_id/actions', verifyToken, async (req, res, next) => {
   try {
     const { actions } = req.body;
     if (!Array.isArray(actions)) {
@@ -109,14 +133,13 @@ router.put('/:session_id/actions', verifyToken, async (req, res) => {
       actions_updated_at: session.actions_updated_at
     });
   } catch (error) {
-    console.error('Save whiteboard actions error:', error);
-    return res.status(500).json({ error: 'Failed to save whiteboard' });
+    return next(error);
   }
 });
 
 // Only the board creator (or platform ADMIN) may manage draw permissions —
 // role alone is not enough (students who own a board must manage it too).
-router.patch('/:session_id/permission', verifyToken, async (req, res) => {
+router.patch('/:session_id/permission', verifyToken, async (req, res, next) => {
   try {
     const { user_id, can_draw } = req.body;
     const session = await WhiteboardSession.findOne({ session_id: req.params.session_id });
@@ -141,17 +164,16 @@ router.patch('/:session_id/permission', verifyToken, async (req, res) => {
 
     req.io.to(`wb_${session.session_id}`).emit('permission_changed', { user_id, can_draw: !!can_draw });
 
-    const updated = await WhiteboardSession.findOne({ session_id: session.session_id }, { _id: 0, actions: 0 });
+    const { _id, actions, ...updated } = session.toObject();
     return res.status(200).json(updated);
   } catch (error) {
-    console.error('Update permission error:', error);
-    return res.status(500).json({ error: 'Failed to update permission' });
+    return next(error);
   }
 });
 
 const MAX_SNAPSHOT_BYTES = 10 * 1024 * 1024; // 10MB decoded
 
-router.post('/:session_id/snapshot', verifyToken, async (req, res) => {
+router.post('/:session_id/snapshot', verifyToken, async (req, res, next) => {
   try {
     const { image_data } = req.body;
     if (!image_data || !/^data:image\/png;base64,/.test(image_data)) {
@@ -175,20 +197,24 @@ router.post('/:session_id/snapshot', verifyToken, async (req, res) => {
     const filename = `snapshot_${session.session_id}_${Date.now()}.png`;
     const filePath = path.join(snapshotsDir, filename);
 
-    fs.writeFileSync(filePath, base64Data, 'base64');
+    await fs.promises.writeFile(filePath, base64Data, 'base64');
 
+    const oldSnapshotUrl = session.snapshot_url;
     session.snapshot_url = `/uploads/snapshots/${filename}`;
     await session.save();
 
-    const updated = await WhiteboardSession.findOne({ session_id: session.session_id }, { _id: 0, actions: 0 });
+    if (oldSnapshotUrl && oldSnapshotUrl !== session.snapshot_url) {
+      await unlinkUploadIfUnused(oldSnapshotUrl);
+    }
+
+    const { _id, actions, ...updated } = session.toObject();
     return res.status(200).json({ message: 'Snapshot saved', session: updated });
   } catch (error) {
-    console.error('Save snapshot error:', error);
-    return res.status(500).json({ error: 'Failed to save snapshot' });
+    return next(error);
   }
 });
 
-router.patch('/:session_id/close', verifyToken, async (req, res) => {
+router.patch('/:session_id/close', verifyToken, async (req, res, next) => {
   try {
     const session = await WhiteboardSession.findOne({ session_id: req.params.session_id });
     if (!session) return res.status(404).json({ error: 'Session not found' });
@@ -202,16 +228,15 @@ router.patch('/:session_id/close', verifyToken, async (req, res) => {
 
     req.io.to(`wb_${session.session_id}`).emit('whiteboard_closed');
 
-    const updated = await WhiteboardSession.findOne({ session_id: session.session_id }, { _id: 0, actions: 0 });
+    const { _id, actions, ...updated } = session.toObject();
     return res.status(200).json(updated);
   } catch (error) {
-    console.error('Close whiteboard error:', error);
-    return res.status(500).json({ error: 'Failed to close session' });
+    return next(error);
   }
 });
 
 // Only the creator (or platform ADMIN) may permanently delete a whiteboard.
-router.delete('/:session_id', verifyToken, async (req, res) => {
+router.delete('/:session_id', verifyToken, async (req, res, next) => {
   try {
     const session = await WhiteboardSession.findOne({ session_id: req.params.session_id });
     if (!session) return res.status(404).json({ error: 'Session not found' });
@@ -220,20 +245,17 @@ router.delete('/:session_id', verifyToken, async (req, res) => {
       return res.status(403).json({ error: 'Only the creator can delete this whiteboard' });
     }
 
-    if (session.snapshot_url) {
-      const snapshotPath = path.join(__dirname, '..', session.snapshot_url.replace(/^\//, ''));
-      if (fs.existsSync(snapshotPath)) {
-        fs.unlink(snapshotPath, () => {});
-      }
-    }
-
+    const snapshotUrl = session.snapshot_url;
+    clearWhiteboardState(req.params.session_id);
     await WhiteboardSession.deleteOne({ session_id: req.params.session_id });
+    if (snapshotUrl) {
+      await unlinkUploadIfUnused(snapshotUrl);
+    }
     req.io.to(`wb_${session.session_id}`).emit('whiteboard_closed');
 
     return res.status(200).json({ message: 'Whiteboard deleted', session_id: req.params.session_id });
   } catch (error) {
-    console.error('Delete whiteboard error:', error);
-    return res.status(500).json({ error: 'Failed to delete whiteboard' });
+    return next(error);
   }
 });
 

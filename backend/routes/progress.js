@@ -14,7 +14,7 @@ const router = express.Router();
 const studentOnly = checkPermission('STUDENT');
 
 // Students may only read their own progress; admins may read any student's.
-router.get('/user/:user_id', verifyToken, async (req, res) => {
+router.get('/user/:user_id', verifyToken, async (req, res, next) => {
   try {
     if (req.user.role === 'TEACHER') {
       return res.status(403).json({
@@ -34,13 +34,12 @@ router.get('/user/:user_id', verifyToken, async (req, res) => {
     const progress = await getOrCreateProgress(req.params.user_id);
     return res.status(200).json(progress);
   } catch (error) {
-    console.error('Get progress error:', error);
-    return res.status(500).json({ error: 'Failed to fetch progress' });
+    return next(error);
   }
 });
 
 // Track content completion - awards points once per unique content item.
-router.post('/track/content', verifyToken, studentOnly, async (req, res) => {
+router.post('/track/content', verifyToken, studentOnly, async (req, res, next) => {
   try {
     const { content_id, time_spent } = req.body;
     if (!content_id) return res.status(400).json({ error: 'Content ID required' });
@@ -49,13 +48,12 @@ router.post('/track/content', verifyToken, studentOnly, async (req, res) => {
 
     return res.status(200).json({ ...progress.toObject(), newly_awarded_badges: newlyAwardedBadges.map(b => b.id) });
   } catch (error) {
-    console.error('Track content error:', error);
-    return res.status(500).json({ error: 'Failed to track progress' });
+    return next(error);
   }
 });
 
 // Track quiz attempt - awards points scaled by score percentage.
-router.post('/track/quiz', verifyToken, studentOnly, async (req, res) => {
+router.post('/track/quiz', verifyToken, studentOnly, async (req, res, next) => {
   try {
     const { quiz_id, score, total_questions } = req.body;
     if (!quiz_id || score === undefined || !total_questions) {
@@ -70,8 +68,7 @@ router.post('/track/quiz', verifyToken, studentOnly, async (req, res) => {
 
     return res.status(200).json({ ...progress.toObject(), newly_awarded_badges: newlyAwardedBadges.map(b => b.id) });
   } catch (error) {
-    console.error('Track quiz error:', error);
-    return res.status(500).json({ error: 'Failed to track quiz' });
+    return next(error);
   }
 });
 
@@ -79,21 +76,20 @@ router.post('/track/quiz', verifyToken, studentOnly, async (req, res) => {
 // routes/notes.js) so notes_created/points can never fall out of sync with
 // this endpoint. This route is kept for API completeness / potential future
 // clients but delegates to the exact same shared logic.
-router.post('/track/note', verifyToken, studentOnly, async (req, res) => {
+router.post('/track/note', verifyToken, studentOnly, async (req, res, next) => {
   try {
     await trackNoteCreated(req.user.user_id);
     const progress = await getOrCreateProgress(req.user.user_id);
     return res.status(200).json(progress);
   } catch (error) {
-    console.error('Track note error:', error);
-    return res.status(500).json({ error: 'Failed to track note' });
+    return next(error);
   }
 });
 
 // Re-evaluates the badge catalog against the caller's own current progress.
 // Badge ids are never accepted from the client - eligibility is always
 // computed server-side from real progress data (see utils/gamification.js).
-router.post('/badge', verifyToken, studentOnly, async (req, res) => {
+router.post('/badge', verifyToken, studentOnly, async (req, res, next) => {
   try {
     const progress = await getOrCreateProgress(req.user.user_id);
 
@@ -103,8 +99,7 @@ router.post('/badge', verifyToken, studentOnly, async (req, res) => {
 
     return res.status(200).json({ ...progress.toObject(), newly_awarded_badges: newBadges.map(b => b.id) });
   } catch (error) {
-    console.error('Award badge error:', error);
-    return res.status(500).json({ error: 'Failed to award badge' });
+    return next(error);
   }
 });
 

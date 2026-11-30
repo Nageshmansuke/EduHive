@@ -9,8 +9,7 @@ const userSessionSchema = new mongoose.Schema({
   session_token: {
     type: String,
     required: true,
-    unique: true,
-    index: true
+    unique: true
   },
   expires_at: {
     type: Date,

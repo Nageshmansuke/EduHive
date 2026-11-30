@@ -7,6 +7,7 @@ const MONGO_URL = process.env.MONGO_URL || 'mongodb://localhost:27017';
 const DB_NAME = process.env.DB_NAME || 'test_database';
 
 let isConnected = false;
+let connectPromise = null;
 
 mongoose.connection.on('error', (error) => {
   console.error('✗ MongoDB connection error:', error.message);
@@ -27,13 +28,23 @@ export const connectDatabase = async () => {
     console.log('✓ Using existing MongoDB connection');
     return mongoose.connection;
   }
+  if (connectPromise) {
+    return connectPromise;
+  }
+
+  const isServerless = Boolean(process.env.VERCEL);
+
+  connectPromise = mongoose.connect(MONGO_URL, {
+    dbName: DB_NAME,
+    maxPoolSize: Number(process.env.MONGO_MAX_POOL_SIZE) || (isServerless ? 10 : 20),
+    minPoolSize: Number(process.env.MONGO_MIN_POOL_SIZE) || (isServerless ? 0 : 2),
+    maxIdleTimeMS: 30000,
+    serverSelectionTimeoutMS: isServerless ? 15000 : 5000,
+    socketTimeoutMS: 45000,
+  });
 
   try {
-    const conn = await mongoose.connect(MONGO_URL, {
-      dbName: DB_NAME,
-      serverSelectionTimeoutMS: process.env.VERCEL ? 15000 : 5000,
-    });
-
+    const conn = await connectPromise;
     isConnected = true;
     console.log(`✓ MongoDB connected: ${conn.connection.host}`);
     return conn.connection;
@@ -43,6 +54,8 @@ export const connectDatabase = async () => {
       throw error;
     }
     process.exit(1);
+  } finally {
+    connectPromise = null;
   }
 };
 

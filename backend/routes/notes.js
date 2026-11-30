@@ -5,25 +5,18 @@ import NoteCollaboration from '../models/NoteCollaboration.js';
 import FileAttachment from '../models/FileAttachment.js';
 import User from '../models/User.js';
 import { verifyToken } from '../middleware/auth.js';
-import { upload, getPublicFileUrl, resolveUploadPath } from '../middleware/upload.js';
+import { uploadLimiter } from '../middleware/rateLimiters.js';
+import { validate } from '../middleware/validate.js';
+import { paginationQuerySchema, createNoteBodySchema } from '../schemas/validation.js';
+import { upload, getPublicFileUrl, unlinkUploadIfUnused } from '../middleware/upload.js';
 import { trackNoteCreated } from '../utils/gamification.js';
 import { deleteNoteCascade } from '../utils/cascadeDelete.js';
+import { parsePagination, applyPaginationHeaders, slicePaginatedDocs } from '../utils/pagination.js';
+import { canViewNote } from '../services/accessService.js';
 
 const router = express.Router();
 
-// A note is visible to: its owner, any ADMIN, anyone if it's public, or any
-// user it has explicitly been shared with via NoteCollaboration. Centralized
-// here since it was previously duplicated (inconsistently - some routes
-// forgot the collaborator case entirely) across several handlers below.
-const canViewNote = async (note, requestingUser) => {
-  if (note.is_public || note.user_id === requestingUser.user_id || requestingUser.role === 'ADMIN') {
-    return true;
-  }
-  const collab = await NoteCollaboration.findOne({ note_id: note.note_id, shared_with: requestingUser.user_id });
-  return !!collab;
-};
-
-router.get('/', verifyToken, async (req, res) => {
+router.get('/', verifyToken, validate({ query: paginationQuerySchema }), async (req, res, next) => {
   try {
     const { course_id, user_id, public_only } = req.query;
     const query = {};
@@ -48,11 +41,16 @@ router.get('/', verifyToken, async (req, res) => {
       ];
     }
 
-    const notes = await StudyNote.find(query, { _id: 0 }).sort({ updated_at: -1 });
+    const { page, limit, skip } = parsePagination(req.query);
+    const docs = await StudyNote.find(query, { _id: 0, file_path: 0 })
+      .sort({ updated_at: -1 })
+      .skip(skip)
+      .limit(limit + 1);
+    const { items: notes, hasMore } = slicePaginatedDocs(docs, limit);
+    applyPaginationHeaders(res, { page, limit, hasMore });
     return res.status(200).json(notes);
   } catch (error) {
-    console.error('Get notes error:', error);
-    return res.status(500).json({ error: 'Failed to fetch notes' });
+    return next(error);
   }
 });
 
@@ -60,15 +58,15 @@ router.get('/', verifyToken, async (req, res) => {
 // matches routes in declaration order, so with `/:note_id` first, a request
 // to `/shared/with-me` would match it with note_id="shared" and 404. This
 // previously made the entire "Shared with me" tab in the UI non-functional.
-router.get('/shared/with-me', verifyToken, async (req, res) => {
+router.get('/shared/with-me', verifyToken, async (req, res, next) => {
   try {
     const collaborations = await NoteCollaboration.find(
       { shared_with: req.user.user_id },
       { _id: 0 }
-    ).sort({ created_at: -1 });
+    ).sort({ created_at: -1 }).limit(100);
 
     const noteIds = collaborations.map(c => c.note_id);
-    const notes = await StudyNote.find({ note_id: { $in: noteIds } }, { _id: 0 });
+    const notes = await StudyNote.find({ note_id: { $in: noteIds } }, { _id: 0, file_path: 0 });
 
     const result = collaborations.map(collab => {
       const note = notes.find(n => n.note_id === collab.note_id);
@@ -77,26 +75,24 @@ router.get('/shared/with-me', verifyToken, async (req, res) => {
 
     return res.status(200).json(result);
   } catch (error) {
-    console.error('Get shared notes error:', error);
-    return res.status(500).json({ error: 'Failed to fetch shared notes' });
+    return next(error);
   }
 });
 
-router.get('/:note_id', verifyToken, async (req, res) => {
+router.get('/:note_id', verifyToken, async (req, res, next) => {
   try {
-    const note = await StudyNote.findOne({ note_id: req.params.note_id }, { _id: 0 });
+    const note = await StudyNote.findOne({ note_id: req.params.note_id }, { _id: 0, file_path: 0 });
     if (!note) return res.status(404).json({ error: 'Note not found' });
     if (!(await canViewNote(note, req.user))) {
       return res.status(403).json({ error: 'Access denied' });
     }
     return res.status(200).json(note);
   } catch (error) {
-    console.error('Get note error:', error);
-    return res.status(500).json({ error: 'Failed to fetch note' });
+    return next(error);
   }
 });
 
-router.post('/', verifyToken, async (req, res) => {
+router.post('/', verifyToken, validate({ body: createNoteBodySchema }), async (req, res, next) => {
   try {
     const { title, content, course_id, tags, is_public } = req.body;
     if (!title) return res.status(400).json({ error: 'Title is required' });
@@ -114,15 +110,14 @@ router.post('/', verifyToken, async (req, res) => {
     await note.save();
     await trackNoteCreated(req.user.user_id);
 
-    const saved = await StudyNote.findOne({ note_id: note.note_id }, { _id: 0 });
+    const { _id, file_path, ...saved } = note.toObject();
     return res.status(201).json(saved);
   } catch (error) {
-    console.error('Create note error:', error);
-    return res.status(500).json({ error: 'Failed to create note' });
+    return next(error);
   }
 });
 
-router.post('/upload', verifyToken, upload.single('file'), async (req, res) => {
+router.post('/upload', verifyToken, uploadLimiter, upload.single('file'), async (req, res, next) => {
   try {
     const { title, course_id, is_public } = req.body;
     if (!title || !req.file) {
@@ -147,16 +142,15 @@ router.post('/upload', verifyToken, upload.single('file'), async (req, res) => {
     await note.save();
     await trackNoteCreated(req.user.user_id);
 
-    const saved = await StudyNote.findOne({ note_id: note.note_id }, { _id: 0 });
+    const { _id, file_path, ...saved } = note.toObject();
     return res.status(201).json(saved);
   } catch (error) {
-    console.error('Upload note error:', error);
     if (req.file) fs.unlink(req.file.path, () => {});
-    return res.status(500).json({ error: 'Failed to upload note' });
+    return next(error);
   }
 });
 
-router.patch('/:note_id', verifyToken, async (req, res) => {
+router.patch('/:note_id', verifyToken, async (req, res, next) => {
   try {
     const note = await StudyNote.findOne({ note_id: req.params.note_id });
     if (!note) return res.status(404).json({ error: 'Note not found' });
@@ -172,15 +166,14 @@ router.patch('/:note_id', verifyToken, async (req, res) => {
     note.updated_at = new Date();
     await note.save();
 
-    const updated = await StudyNote.findOne({ note_id: note.note_id }, { _id: 0 });
+    const { _id, ...updated } = note.toObject();
     return res.status(200).json(updated);
   } catch (error) {
-    console.error('Update note error:', error);
-    return res.status(500).json({ error: 'Failed to update note' });
+    return next(error);
   }
 });
 
-router.delete('/:note_id', verifyToken, async (req, res) => {
+router.delete('/:note_id', verifyToken, async (req, res, next) => {
   try {
     const note = await StudyNote.findOne({ note_id: req.params.note_id });
     if (!note) return res.status(404).json({ error: 'Note not found' });
@@ -190,14 +183,13 @@ router.delete('/:note_id', verifyToken, async (req, res) => {
     const { removed_attachments } = await deleteNoteCascade(req.params.note_id);
     return res.status(200).json({ message: 'Note deleted', removed_attachments });
   } catch (error) {
-    console.error('Delete note error:', error);
-    return res.status(500).json({ error: 'Failed to delete note' });
+    return next(error);
   }
 });
 
 // ===== COLLABORATION ENDPOINTS =====
 
-router.post('/:note_id/share', verifyToken, async (req, res) => {
+router.post('/:note_id/share', verifyToken, async (req, res, next) => {
   try {
     const { shared_with, shared_with_name, permission_level } = req.body;
     const note = await StudyNote.findOne({ note_id: req.params.note_id });
@@ -213,7 +205,7 @@ router.post('/:note_id/share', verifyToken, async (req, res) => {
       return res.status(400).json({ error: 'Cannot share a note with yourself' });
     }
 
-    const targetUser = await User.findOne({ user_id: shared_with });
+    const targetUser = await User.findOne({ user_id: shared_with }, { _id: 0, user_id: 1 });
     if (!targetUser) {
       return res.status(404).json({ error: 'User not found' });
     }
@@ -227,7 +219,8 @@ router.post('/:note_id/share', verifyToken, async (req, res) => {
       existing.permission_level = permission_level || 'VIEW';
       existing.updated_at = new Date();
       await existing.save();
-      return res.status(200).json(existing);
+      const { _id, ...updatedCollab } = existing.toObject();
+      return res.status(200).json(updatedCollab);
     }
 
     const collab = new NoteCollaboration({
@@ -238,16 +231,16 @@ router.post('/:note_id/share', verifyToken, async (req, res) => {
       permission_level: permission_level || 'VIEW'
     });
     await collab.save();
-    return res.status(201).json(collab);
+    const { _id, ...savedCollab } = collab.toObject();
+    return res.status(201).json(savedCollab);
   } catch (error) {
-    console.error('Share note error:', error);
-    return res.status(500).json({ error: 'Failed to share note' });
+    return next(error);
   }
 });
 
-router.get('/:note_id/collaborators', verifyToken, async (req, res) => {
+router.get('/:note_id/collaborators', verifyToken, async (req, res, next) => {
   try {
-    const note = await StudyNote.findOne({ note_id: req.params.note_id });
+    const note = await StudyNote.findOne({ note_id: req.params.note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1 });
     if (!note) return res.status(404).json({ error: 'Note not found' });
 
     if (note.user_id !== req.user.user_id && req.user.role !== 'ADMIN') {
@@ -261,14 +254,13 @@ router.get('/:note_id/collaborators', verifyToken, async (req, res) => {
 
     return res.status(200).json(collaborators);
   } catch (error) {
-    console.error('Get collaborators error:', error);
-    return res.status(500).json({ error: 'Failed to fetch collaborators' });
+    return next(error);
   }
 });
 
-router.delete('/:note_id/share/:collab_id', verifyToken, async (req, res) => {
+router.delete('/:note_id/share/:collab_id', verifyToken, async (req, res, next) => {
   try {
-    const note = await StudyNote.findOne({ note_id: req.params.note_id });
+    const note = await StudyNote.findOne({ note_id: req.params.note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1 });
     if (!note) return res.status(404).json({ error: 'Note not found' });
     
     if (note.user_id !== req.user.user_id && req.user.role !== 'ADMIN') {
@@ -278,17 +270,16 @@ router.delete('/:note_id/share/:collab_id', verifyToken, async (req, res) => {
     await NoteCollaboration.deleteOne({ collaboration_id: req.params.collab_id, note_id: req.params.note_id });
     return res.status(200).json({ message: 'Share removed' });
   } catch (error) {
-    console.error('Remove share error:', error);
-    return res.status(500).json({ error: 'Failed to remove share' });
+    return next(error);
   }
 });
 
 // ===== FILE ATTACHMENT ENDPOINTS =====
 
-router.post('/:note_id/attachments/upload', verifyToken, upload.single('file'), async (req, res) => {
+router.post('/:note_id/attachments/upload', verifyToken, uploadLimiter, upload.single('file'), async (req, res, next) => {
   try {
     const { description } = req.body;
-    const note = await StudyNote.findOne({ note_id: req.params.note_id });
+    const note = await StudyNote.findOne({ note_id: req.params.note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1 });
 
     if (!note) {
       if (req.file) fs.unlink(req.file.path, () => {});
@@ -304,7 +295,7 @@ router.post('/:note_id/attachments/upload', verifyToken, upload.single('file'), 
         note_id: req.params.note_id,
         shared_with: req.user.user_id,
         permission_level: { $in: ['EDIT'] }
-      });
+      }, { _id: 1 });
       hasEditAccess = !!collab;
     }
 
@@ -329,15 +320,14 @@ router.post('/:note_id/attachments/upload', verifyToken, upload.single('file'), 
     await attachment.save();
     return res.status(201).json(attachment);
   } catch (error) {
-    console.error('Upload attachment error:', error);
     if (req.file) fs.unlink(req.file.path, () => {});
-    return res.status(500).json({ error: 'Failed to upload attachment' });
+    return next(error);
   }
 });
 
-router.get('/:note_id/attachments', verifyToken, async (req, res) => {
+router.get('/:note_id/attachments', verifyToken, async (req, res, next) => {
   try {
-    const note = await StudyNote.findOne({ note_id: req.params.note_id });
+    const note = await StudyNote.findOne({ note_id: req.params.note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1 });
     if (!note) return res.status(404).json({ error: 'Note not found' });
 
     // Previously unauthenticated-for-access: any logged-in user could list
@@ -354,12 +344,11 @@ router.get('/:note_id/attachments', verifyToken, async (req, res) => {
 
     return res.status(200).json(attachments);
   } catch (error) {
-    console.error('Get attachments error:', error);
-    return res.status(500).json({ error: 'Failed to fetch attachments' });
+    return next(error);
   }
 });
 
-router.delete('/:note_id/attachments/:attachment_id', verifyToken, async (req, res) => {
+router.delete('/:note_id/attachments/:attachment_id', verifyToken, async (req, res, next) => {
   try {
     // Previously fetched by attachment_id alone, so this endpoint would
     // happily delete an attachment even if it belonged to a *different*
@@ -371,7 +360,7 @@ router.delete('/:note_id/attachments/:attachment_id', verifyToken, async (req, r
     });
     if (!attachment) return res.status(404).json({ error: 'Attachment not found' });
 
-    const note = await StudyNote.findOne({ note_id: req.params.note_id });
+    const note = await StudyNote.findOne({ note_id: req.params.note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1 });
     if (!note) return res.status(404).json({ error: 'Note not found' });
 
     const isOwner = note.user_id === req.user.user_id;
@@ -385,14 +374,12 @@ router.delete('/:note_id/attachments/:attachment_id', verifyToken, async (req, r
     await FileAttachment.deleteOne({ attachment_id: req.params.attachment_id });
 
     if (attachment.file_url) {
-      const filePath = resolveUploadPath(attachment.file_url);
-      if (filePath) fs.unlink(filePath, () => {});
+      await unlinkUploadIfUnused(attachment.file_url);
     }
 
     return res.status(200).json({ message: 'Attachment deleted' });
   } catch (error) {
-    console.error('Delete attachment error:', error);
-    return res.status(500).json({ error: 'Failed to delete attachment' });
+    return next(error);
   }
 });
 

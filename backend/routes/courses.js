@@ -1,44 +1,122 @@
 import express from 'express';
-import Course from '../models/Course.js';
+import Course, { COURSE_CATEGORIES } from '../models/Course.js';
+import Enrollment from '../models/Enrollment.js';
 import { verifyToken, checkPermission } from '../middleware/auth.js';
+import { validate } from '../middleware/validate.js';
+import {
+  paginationQuerySchema,
+  courseIdParamsSchema,
+  createCourseBodySchema,
+  updateCourseBodySchema
+} from '../schemas/validation.js';
 import { deleteCourseCascade } from '../utils/cascadeDelete.js';
+import { parsePagination, applyPaginationHeaders, slicePaginatedDocs } from '../utils/pagination.js';
 
 const router = express.Router();
 
-router.get('/', verifyToken, async (req, res) => {
+router.get('/categories', verifyToken, (req, res) => {
+  return res.status(200).json(COURSE_CATEGORIES);
+});
+
+router.get('/', verifyToken, validate({ query: paginationQuerySchema }), async (req, res, next) => {
   try {
     const { status, mine } = req.query;
     const query = {};
 
-    // Explicit opt-in used by the "My Courses" teacher management view so it
-    // doesn't share the unfiltered admin/catalog query below (previously
-    // every teacher saw every other teacher's courses here).
     if (mine === 'true') {
       query.instructor_id = req.user.user_id;
     } else if (req.user.role === 'ADMIN') {
-      // Only the admin approvals queue needs to see every status at once;
-      // an explicit `status` filter still narrows it if provided.
       if (status) query.status = status;
     } else {
-      // Both STUDENT and TEACHER hit the general public catalog here (the
-      // `/courses` browse page has no role guard) - it should only ever
-      // show APPROVED courses. Previously only STUDENTs were restricted,
-      // so a TEACHER browsing the catalog could see every other teacher's
-      // PENDING/REJECTED drafts mixed into what's meant to be a public
-      // listing; that view already exists and is properly scoped via the
-      // TEACHER/ADMIN-only AdminApprovals page and `mine=true` above.
       query.status = 'APPROVED';
     }
 
-    const courses = await Course.find(query, { _id: 0 }).sort({ created_at: -1 });
+    const { page, limit, skip } = parsePagination(req.query);
+    const docs = await Course.find(query, { _id: 0 })
+      .sort({ created_at: -1 })
+      .skip(skip)
+      .limit(limit + 1);
+    const { items: courses, hasMore } = slicePaginatedDocs(docs, limit);
+    applyPaginationHeaders(res, { page, limit, hasMore });
+
+    if (req.user.role === 'STUDENT') {
+      const enrollments = await Enrollment.find({ user_id: req.user.user_id }, { course_id: 1 });
+      const enrolledSet = new Set(enrollments.map((e) => e.course_id));
+      return res.status(200).json(
+        courses.map((c) => ({ ...c.toObject(), is_enrolled: enrolledSet.has(c.course_id) }))
+      );
+    }
     return res.status(200).json(courses);
   } catch (error) {
-    console.error('Get courses error:', error);
-    return res.status(500).json({ error: 'Failed to fetch courses' });
+    return next(error);
   }
 });
 
-router.get('/:course_id', verifyToken, async (req, res) => {
+router.get('/enrolled/mine', verifyToken, checkPermission('STUDENT'), async (req, res, next) => {
+  try {
+    const enrollments = await Enrollment.find({ user_id: req.user.user_id }, { _id: 0 }).sort({ enrolled_at: -1 });
+    const courseIds = enrollments.map((e) => e.course_id);
+    const courses = await Course.find({ course_id: { $in: courseIds }, status: 'APPROVED' }, { _id: 0 });
+    return res.status(200).json(courses.map((c) => ({ ...c.toObject(), is_enrolled: true })));
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post('/:course_id/enroll', verifyToken, checkPermission('STUDENT'), async (req, res, next) => {
+  try {
+    const course = await Course.findOne({ course_id: req.params.course_id });
+    if (!course) return res.status(404).json({ error: 'Course not found' });
+    if (course.status !== 'APPROVED') {
+      return res.status(403).json({ error: 'Only approved courses are open for enrollment' });
+    }
+
+    const existing = await Enrollment.findOne({ course_id: course.course_id, user_id: req.user.user_id }, { _id: 1 });
+    if (existing) {
+      return res.status(200).json({ message: 'Already enrolled', enrolled: true });
+    }
+
+    await Enrollment.create({ course_id: course.course_id, user_id: req.user.user_id });
+    const count = await Enrollment.countDocuments({ course_id: course.course_id });
+    course.enrolled_students = count;
+    await course.save();
+
+    return res.status(201).json({ message: 'Enrolled successfully', enrolled: true, enrolled_students: count });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.patch('/:course_id', verifyToken, checkPermission('TEACHER', 'ADMIN'), validate({ params: courseIdParamsSchema, body: updateCourseBodySchema }), async (req, res, next) => {
+  try {
+    const course = await Course.findOne({ course_id: req.params.course_id });
+    if (!course) return res.status(404).json({ error: 'Course not found' });
+    if (course.instructor_id !== req.user.user_id && req.user.role !== 'ADMIN') {
+      return res.status(403).json({ error: 'Not authorized to edit this course' });
+    }
+
+    const { title, description, category, thumbnail } = req.body;
+    if (title !== undefined && title.trim()) course.title = title.trim();
+    if (description !== undefined && description.trim()) course.description = description.trim();
+    if (category !== undefined && category.trim()) {
+      const cleanCategory = category.trim();
+      if (!COURSE_CATEGORIES.includes(cleanCategory)) {
+        return res.status(400).json({ error: 'Invalid course category' });
+      }
+      course.category = cleanCategory;
+    }
+    if (thumbnail !== undefined) course.thumbnail = thumbnail;
+    course.updated_at = new Date();
+    await course.save();
+
+    const { _id, ...updated } = course.toObject();
+    return res.status(200).json(updated);
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get('/:course_id', verifyToken, async (req, res, next) => {
   try {
     const course = await Course.findOne({ course_id: req.params.course_id }, { _id: 0 });
     
@@ -52,12 +130,11 @@ router.get('/:course_id', verifyToken, async (req, res) => {
 
     return res.status(200).json(course);
   } catch (error) {
-    console.error('Get course error:', error);
-    return res.status(500).json({ error: 'Failed to fetch course' });
+    return next(error);
   }
 });
 
-router.post('/', verifyToken, checkPermission('TEACHER', 'ADMIN'), async (req, res) => {
+router.post('/', verifyToken, checkPermission('TEACHER', 'ADMIN'), validate({ body: createCourseBodySchema }), async (req, res, next) => {
   try {
     const { title, description, thumbnail, category } = req.body;
 
@@ -65,11 +142,16 @@ router.post('/', verifyToken, checkPermission('TEACHER', 'ADMIN'), async (req, r
       return res.status(400).json({ error: 'Title and description are required' });
     }
 
+    const resolvedCategory = category ? String(category).trim() : 'General';
+    if (!COURSE_CATEGORIES.includes(resolvedCategory)) {
+      return res.status(400).json({ error: 'Invalid course category' });
+    }
+
     const course = new Course({
       title,
       description,
       thumbnail: thumbnail || 'https://images.unsplash.com/photo-1758612214917-81d7956c09de',
-      category: category || 'General',
+      category: resolvedCategory,
       instructor_id: req.user.user_id,
       instructor_name: req.user.name,
       status: req.user.role === 'ADMIN' ? 'APPROVED' : 'PENDING'
@@ -77,15 +159,14 @@ router.post('/', verifyToken, checkPermission('TEACHER', 'ADMIN'), async (req, r
 
     await course.save();
 
-    const savedCourse = await Course.findOne({ course_id: course.course_id }, { _id: 0 });
+    const { _id, ...savedCourse } = course.toObject();
     return res.status(201).json(savedCourse);
   } catch (error) {
-    console.error('Create course error:', error);
-    return res.status(500).json({ error: 'Failed to create course' });
+    return next(error);
   }
 });
 
-router.patch('/:course_id/status', verifyToken, checkPermission('ADMIN'), async (req, res) => {
+router.patch('/:course_id/status', verifyToken, checkPermission('ADMIN'), async (req, res, next) => {
   try {
     const { status } = req.body;
 
@@ -103,17 +184,16 @@ router.patch('/:course_id/status', verifyToken, checkPermission('ADMIN'), async 
     course.updated_at = new Date();
     await course.save();
 
-    const updatedCourse = await Course.findOne({ course_id: course.course_id }, { _id: 0 });
+    const { _id, ...updatedCourse } = course.toObject();
     return res.status(200).json(updatedCourse);
   } catch (error) {
-    console.error('Update course status error:', error);
-    return res.status(500).json({ error: 'Failed to update course status' });
+    return next(error);
   }
 });
 
-router.delete('/:course_id', verifyToken, checkPermission('TEACHER', 'ADMIN'), async (req, res) => {
+router.delete('/:course_id', verifyToken, checkPermission('TEACHER', 'ADMIN'), async (req, res, next) => {
   try {
-    const course = await Course.findOne({ course_id: req.params.course_id });
+    const course = await Course.findOne({ course_id: req.params.course_id }, { _id: 0, course_id: 1, instructor_id: 1, status: 1 });
 
     if (!course) {
       return res.status(404).json({ error: 'Course not found' });
@@ -126,8 +206,7 @@ router.delete('/:course_id', verifyToken, checkPermission('TEACHER', 'ADMIN'), a
     const { removed_content } = await deleteCourseCascade(req.params.course_id);
     return res.status(200).json({ message: 'Course deleted successfully', removed_content });
   } catch (error) {
-    console.error('Delete course error:', error);
-    return res.status(500).json({ error: 'Failed to delete course' });
+    return next(error);
   }
 });
 

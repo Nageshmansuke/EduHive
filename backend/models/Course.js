@@ -1,11 +1,22 @@
 import mongoose from 'mongoose';
 
+export const COURSE_CATEGORIES = [
+  'Programming',
+  'Computer Science',
+  'Data Science',
+  'Mathematics',
+  'Web Development',
+  'Design',
+  'Science',
+  'Business',
+  'General'
+];
+
 const courseSchema = new mongoose.Schema({
   course_id: {
     type: String,
     default: () => `course_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
-    unique: true,
-    index: true
+    unique: true
   },
   title: {
     type: String,
@@ -25,15 +36,13 @@ const courseSchema = new mongoose.Schema({
   },
   instructor_id: {
     type: String,
-    required: true,
-    index: true
+    required: true
   },
   instructor_name: String,
   status: {
     type: String,
     enum: ['PENDING', 'APPROVED', 'REJECTED'],
-    default: 'PENDING',
-    index: true
+    default: 'PENDING'
   },
   enrolled_students: {
     type: Number,
@@ -48,6 +57,10 @@ const courseSchema = new mongoose.Schema({
     default: () => new Date()
   }
 });
+
+courseSchema.index({ status: 1, created_at: -1 });
+courseSchema.index({ instructor_id: 1, created_at: -1 });
+courseSchema.index({ created_at: -1 });
 
 const Course = mongoose.model('Course', courseSchema);
 export default Course;

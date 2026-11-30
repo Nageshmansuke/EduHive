@@ -4,13 +4,11 @@ const fileAttachmentSchema = new mongoose.Schema({
   attachment_id: {
     type: String,
     default: () => `file_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
-    unique: true,
-    index: true
+    unique: true
   },
   note_id: {
     type: String,
-    required: true,
-    index: true
+    required: true
   },
   uploaded_by: {
     type: String,
@@ -33,6 +31,8 @@ const fileAttachmentSchema = new mongoose.Schema({
     default: () => new Date()
   }
 });
+
+fileAttachmentSchema.index({ note_id: 1, created_at: -1 });
 
 const FileAttachment = mongoose.model('FileAttachment', fileAttachmentSchema);
 export default FileAttachment;

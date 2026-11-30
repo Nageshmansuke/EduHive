@@ -3,8 +3,7 @@ import mongoose from 'mongoose';
 const sessionChatSchema = new mongoose.Schema({
   session_id: {
     type: String,
-    required: true,
-    index: true
+    required: true
   },
   session_type: {
     type: String,

@@ -4,8 +4,7 @@ const studyGroupSchema = new mongoose.Schema({
   group_id: {
     type: String,
     default: () => `group_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
-    unique: true,
-    index: true
+    unique: true
   },
   name: {
     type: String,

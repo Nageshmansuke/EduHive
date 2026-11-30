@@ -1,126 +1,149 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
 import axios from 'axios';
-import AppLayout from '../components/AppLayout';
-import { LoadingState, EmptyState } from '../components/PageState';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { useAuth } from '../contexts/AuthContext';
+import AppLayout from '../components/AppLayout';
 import {
   ArrowLeft,
-  Video,
-  FileText,
-  File,
-  Users,
-  GraduationCap,
   CheckCircle2,
-  Loader2,
-  Play,
-  Clock,
-  Sparkles,
-  Zap,
-  Award
+  Circle,
+  FileText,
+  Video,
+  FileCode,
+  Upload,
+  Trash2,
+  ExternalLink,
+  Users
 } from 'lucide-react';
+import { toast } from 'sonner';
 
 const API_URL = process.env.REACT_APP_BACKEND_URL;
-const easeOut = [0.23, 1, 0.32, 1];
 
-const CONTENT_STYLES = {
-  VIDEO: { icon: Video, color: 'text-rose-500 bg-rose-500/10 border-rose-500/20' },
-  PDF: { icon: FileText, color: 'text-amber-500 bg-amber-500/10 border-amber-500/20' },
-  MARKDOWN: { icon: File, color: 'text-teal-600 bg-teal-500/10 border-teal-500/20' },
-};
-
-const containerVariants = {
-  hidden: {},
-  show: { transition: { staggerChildren: 0.05 } }
-};
-const itemVariants = {
-  hidden: { opacity: 0, y: 8 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.28, ease: easeOut } }
-};
-
-const CourseDetail = () => {
+export default function CourseDetail() {
   const { course_id } = useParams();
   const { user } = useAuth();
   const [course, setCourse] = useState(null);
   const [contents, setContents] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [activeContent, setActiveContent] = useState(null);
-  const [markdownText, setMarkdownText] = useState('');
-  const [markdownLoading, setMarkdownLoading] = useState(false);
   const [completedIds, setCompletedIds] = useState(new Set());
-  const viewStartRef = useRef(null);
+  const [enrolled, setEnrolled] = useState(false);
+  const [loading, setLoading] = useState(true);
 
-  const fetchCourseData = useCallback(async () => {
+  const [showUpload, setShowUpload] = useState(false);
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [type, setType] = useState('PDF');
+  const [file, setFile] = useState(null);
+  const [uploading, setUploading] = useState(false);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
     try {
       const [courseRes, contentRes] = await Promise.all([
         axios.get(`${API_URL}/api/courses/${course_id}`, { withCredentials: true }),
-        axios.get(`${API_URL}/api/content/${course_id}`, { withCredentials: true })
+        axios.get(`${API_URL}/api/content/${course_id}`, { withCredentials: true }).catch((err) => {
+          if (err.response?.status === 403) return { data: [] };
+          throw err;
+        })
       ]);
       setCourse(courseRes.data);
-      setContents(contentRes.data);
-    } catch (error) {
-      console.error('Failed to fetch course:', error);
+      setContents(contentRes.data || []);
+
+      if (user?.role === 'STUDENT') {
+        const [enrolledRes, progressRes] = await Promise.all([
+          axios.get(`${API_URL}/api/courses/enrolled/mine`, { withCredentials: true }),
+          axios.get(`${API_URL}/api/progress/user/${user.user_id}`, { withCredentials: true })
+        ]);
+        setEnrolled((enrolledRes.data || []).some((c) => c.course_id === course_id));
+        const done = new Set((progressRes.data?.content_completed || []).map((c) => c.content_id));
+        setCompletedIds(done);
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to load course');
     } finally {
       setLoading(false);
     }
-  }, [course_id]);
+  }, [course_id, user]);
 
   useEffect(() => {
-    fetchCourseData();
-  }, [fetchCourseData]);
+    loadData();
+  }, [loadData]);
 
-  const trackCompletion = useCallback(async (contentId, timeSpentSeconds) => {
-    if (user?.role !== 'STUDENT') return;
+  const handleEnroll = async () => {
+    try {
+      await axios.post(`${API_URL}/api/courses/${course_id}/enroll`, {}, { withCredentials: true });
+      setEnrolled(true);
+      toast.success('Successfully enrolled');
+      loadData();
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to enroll');
+    }
+  };
+
+  const handleMarkComplete = async (contentId) => {
     try {
       await axios.post(
         `${API_URL}/api/progress/track/content`,
-        { content_id: contentId, time_spent: Math.max(1, Math.round(timeSpentSeconds || 0)) },
+        { content_id: contentId, time_spent: 15 },
         { withCredentials: true }
       );
-      setCompletedIds((prev) => new Set(prev).add(contentId));
-    } catch (error) {
-      console.error('Failed to track content progress:', error);
-    }
-  }, [user?.role]);
-
-  const openContent = (content) => {
-    setActiveContent(content);
-    viewStartRef.current = Date.now();
-
-    if (content.type === 'MARKDOWN') {
-      setMarkdownLoading(true);
-      setMarkdownText('');
-      axios.get(`${API_URL}${content.file_url}`, { withCredentials: true, responseType: 'text' })
-        .then((res) => setMarkdownText(typeof res.data === 'string' ? res.data : JSON.stringify(res.data)))
-        .catch(() => setMarkdownText('Unable to load this study note right now.'))
-        .finally(() => setMarkdownLoading(false));
-      trackCompletion(content.content_id, 5);
-    } else if (content.type === 'PDF') {
-      trackCompletion(content.content_id, 5);
+      setCompletedIds((prev) => new Set([...prev, contentId]));
+      toast.success('Lesson marked as completed');
+    } catch (err) {
+      toast.error('Failed to update progress');
     }
   };
 
-  const closeContent = (open) => {
-    if (open) return;
-    if (activeContent && viewStartRef.current) {
-      const elapsedSeconds = (Date.now() - viewStartRef.current) / 1000;
-      if (activeContent.type === 'VIDEO' && elapsedSeconds >= 3) {
-        trackCompletion(activeContent.content_id, elapsedSeconds);
-      }
+  const handleUploadContent = async (e) => {
+    e.preventDefault();
+    if (!file) {
+      toast.error('Please select a file');
+      return;
     }
-    viewStartRef.current = null;
-    setActiveContent(null);
-    setMarkdownText('');
+    setUploading(true);
+    try {
+      const formData = new FormData();
+      formData.append('course_id', course_id);
+      formData.append('title', title);
+      formData.append('description', description);
+      formData.append('type', type);
+      formData.append('file', file);
+
+      await axios.post(`${API_URL}/api/content`, formData, {
+        withCredentials: true,
+        headers: { 'Content-Type': 'multipart/form-data' }
+      });
+      toast.success('Learning material uploaded');
+      setTitle('');
+      setDescription('');
+      setFile(null);
+      setShowUpload(false);
+      loadData();
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Upload failed');
+    } finally {
+      setUploading(false);
+    }
   };
 
-  const getContentStyle = (type) => CONTENT_STYLES[type] || { icon: File, color: 'text-primary bg-primary/10 border-primary/20' };
+  const handleDeleteContent = async (contentId) => {
+    if (!window.confirm('Delete this learning material?')) return;
+    try {
+      await axios.delete(`${API_URL}/api/content/${contentId}`, { withCredentials: true });
+      toast.success('Material deleted');
+      loadData();
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to delete');
+    }
+  };
+
+  const canManage = user?.role === 'ADMIN' || course?.instructor_id === user?.user_id;
+  const completedCount = contents.filter((c) => completedIds.has(c.content_id)).length;
+  const pct = contents.length ? Math.round((completedCount / contents.length) * 100) : 0;
 
   if (loading) {
     return (
-      <AppLayout title="Course Detail">
-        <LoadingState label="Loading course materials..." />
+      <AppLayout title="Course Details">
+        <div className="eh-panel p-12 animate-pulse h-64 bg-muted/40" />
       </AppLayout>
     );
   }
@@ -128,280 +151,199 @@ const CourseDetail = () => {
   if (!course) {
     return (
       <AppLayout title="Course Not Found">
-        <EmptyState
-          icon={GraduationCap}
-          title="Course not found"
-          description="This course may have been removed or is pending approval."
-          action={<Link to="/courses" className="text-primary font-semibold font-body hover:underline">Back to courses</Link>}
-        />
+        <div className="eh-panel p-10 text-center space-y-3">
+          <p className="text-muted-foreground">This course is unavailable or does not exist.</p>
+          <Link to="/courses" className="eh-btn-outline px-4 py-2 inline-flex">Back to Courses</Link>
+        </div>
       </AppLayout>
     );
   }
 
-  const completedCount = contents.filter((c) => completedIds.has(c.content_id)).length;
-  const progressPercent = contents.length > 0 ? Math.round((completedCount / contents.length) * 100) : 0;
-
   return (
-    <AppLayout title={course.title}>
-      <div className="max-w-5xl mx-auto space-y-6">
-        
-        {/* Back Link */}
-        <Link
-          to="/courses"
-          className="inline-flex items-center gap-2 text-xs font-bold text-muted-foreground hover:text-primary font-heading transition-colors group"
-          data-testid="back-to-courses"
-        >
-          <ArrowLeft size={15} strokeWidth={2} className="transition-transform duration-150 group-hover:-translate-x-1" />
-          <span>Back to Course Catalog</span>
+    <AppLayout title={course.title} subtitle={`Taught by ${course.instructor_name} · ${course.category}`}>
+      <div className="space-y-6">
+        <Link to="/courses" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">
+          <ArrowLeft size={15} /> Back to courses
         </Link>
 
-        {/* Hero Card */}
-        <motion.div
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.35, ease: easeOut }}
-          className="eh-card-glow rounded-3xl overflow-hidden shadow-lift border border-border"
-        >
-          <div className="relative h-56 sm:h-64 bg-slate-900 overflow-hidden">
-            <img
-              src={course.thumbnail}
-              alt={course.title}
-              className="w-full h-full object-cover opacity-85"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
-            <div className="absolute top-4 left-4 flex flex-wrap gap-2">
-              <span className="px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider bg-black/60 backdrop-blur-md text-white border border-white/15">
-                {course.category}
-              </span>
-              <span
-                className={`px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider backdrop-blur-md ${
-                  course.status === 'APPROVED'
-                    ? 'bg-emerald-500/80 text-white'
-                    : course.status === 'PENDING'
-                    ? 'bg-amber-500/80 text-black'
-                    : 'bg-rose-500/80 text-white'
-                }`}
-              >
+        <div className="eh-panel p-6 sm:p-8 flex flex-col lg:flex-row gap-6 justify-between items-start">
+          <div className="space-y-3 max-w-2xl">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="eh-badge-cobalt">{course.category}</span>
+              <span className={course.status === 'APPROVED' ? 'eh-badge-emerald' : 'eh-badge-slate'}>
                 {course.status}
               </span>
+              <span className="text-xs text-muted-foreground flex items-center gap-1">
+                <Users size={13} /> {course.enrolled_students || 0} students enrolled
+              </span>
             </div>
+            <h2 className="text-2xl sm:text-3xl font-heading font-bold">{course.title}</h2>
+            <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">{course.description}</p>
           </div>
 
-          <div className="p-6 sm:p-8">
-            <h1
-              className="text-2xl sm:text-3xl font-extrabold font-heading tracking-tight text-foreground mb-3"
-              data-testid="course-title"
-            >
-              {course.title}
-            </h1>
-            <p className="text-sm font-body text-muted-foreground leading-relaxed mb-6 max-w-3xl">
-              {course.description}
-            </p>
-
-            {/* Course Meta & Progress */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-5 border-t border-border/60">
-              <div className="flex flex-wrap items-center gap-5 text-xs text-muted-foreground font-body">
-                <span className="flex items-center gap-1.5 font-medium">
-                  <Users size={15} strokeWidth={2} />
-                  <span className="text-foreground font-bold">{course.enrolled_students || 0}</span> students enrolled
-                </span>
-                <span className="flex items-center gap-1.5 font-medium">
-                  <GraduationCap size={16} strokeWidth={2} />
-                  <span>Instructor: <strong className="text-foreground">{course.instructor_name}</strong></span>
-                </span>
-              </div>
-
-              {user?.role === 'STUDENT' && contents.length > 0 && (
-                <div className="flex items-center gap-3">
-                  <div className="text-right">
-                    <span className="text-xs font-bold text-foreground font-heading">
-                      {completedCount} / {contents.length} Complete
-                    </span>
-                    <p className="text-[10px] text-muted-foreground font-body">{progressPercent}% Mastered</p>
+          <div className="flex flex-col sm:flex-row lg:flex-col gap-3 shrink-0 w-full lg:w-64">
+            {user?.role === 'STUDENT' && (
+              enrolled ? (
+                <div className="p-4 rounded-xl bg-muted/60 border border-border space-y-2">
+                  <div className="flex items-center justify-between text-xs font-semibold">
+                    <span>Course Progress</span>
+                    <span>{pct}%</span>
                   </div>
-                  <div className="w-24 h-2 rounded-full bg-muted overflow-hidden">
-                    <div
-                      className="h-full bg-primary rounded-full transition-all duration-300"
-                      style={{ width: `${progressPercent}%` }}
-                    />
+                  <div className="h-2 rounded-full bg-border overflow-hidden">
+                    <div className="h-full bg-primary transition-all" style={{ width: `${pct}%` }} />
                   </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    {completedCount} of {contents.length} lessons completed
+                  </p>
                 </div>
-              )}
-            </div>
-          </div>
-        </motion.div>
+              ) : (
+                <button onClick={handleEnroll} className="eh-btn-primary px-5 py-3 w-full">
+                  Enroll in Course
+                </button>
+              )
+            )}
 
-        {/* Course Curriculum List */}
-        <div className="space-y-3 pt-2">
-          <div className="flex items-center justify-between">
+            {canManage && (
+              <button onClick={() => setShowUpload(!showUpload)} className="eh-btn-primary px-4 py-2.5 w-full">
+                <Upload size={16} />
+                {showUpload ? 'Cancel Upload' : 'Add Lesson Material'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {showUpload && canManage && (
+          <form onSubmit={handleUploadContent} className="eh-panel p-6 space-y-4">
+            <h3 className="eh-section-title">Upload Lesson Material</h3>
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+                  Lesson Title
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="e.g. Week 1 Lecture Notes"
+                  className="eh-input"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+                  Material Type
+                </label>
+                <select value={type} onChange={(e) => setType(e.target.value)} className="eh-input">
+                  <option value="PDF">PDF Document</option>
+                  <option value="VIDEO">Video Lecture</option>
+                  <option value="MARKDOWN">Markdown Notes</option>
+                </select>
+              </div>
+            </div>
             <div>
-              <h2 className="eh-section-title">Curriculum & Materials</h2>
-              <p className="text-xs text-muted-foreground">Click any lesson item to open the interactive viewer</p>
+              <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+                Description
+              </label>
+              <input
+                type="text"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Brief overview of this lesson..."
+                className="eh-input"
+              />
             </div>
-            <span className="eh-badge-honey text-xs font-bold">
-              {contents.length} Lessons Available
-            </span>
-          </div>
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+                File
+              </label>
+              <input
+                type="file"
+                required
+                onChange={(e) => setFile(e.target.files?.[0] || null)}
+                className="eh-input"
+              />
+            </div>
+            <button type="submit" disabled={uploading} className="eh-btn-primary px-5 py-2.5">
+              {uploading ? 'Uploading...' : 'Upload Material'}
+            </button>
+          </form>
+        )}
 
+        {/* Lessons List */}
+        <div className="eh-panel p-6 space-y-4">
+          <h3 className="eh-section-title">Course Content ({contents.length})</h3>
           {contents.length === 0 ? (
-            <EmptyState
-              icon={FileText}
-              title="No materials published yet"
-              description="The instructor has not uploaded lecture files to this course yet."
-            />
+            <p className="text-sm text-muted-foreground py-6 text-center">No materials have been uploaded to this course yet.</p>
           ) : (
-            <motion.div
-              variants={containerVariants}
-              initial="hidden"
-              animate="show"
-              className="eh-card-glow rounded-2xl overflow-hidden shadow-lift-sm divide-y divide-border/60"
-            >
-              {contents.map((content, index) => {
-                const style = getContentStyle(content.type);
-                const Icon = style.icon;
-                const isDone = completedIds.has(content.content_id);
+            <div className="divide-y divide-border">
+              {contents.map((item, idx) => {
+                const isDone = completedIds.has(item.content_id);
+                const Icon = item.type === 'VIDEO' ? Video : item.type === 'MARKDOWN' ? FileCode : FileText;
+                const fileHref = item.file_url?.startsWith('http') ? item.file_url : `${API_URL}${item.file_url}`;
+
                 return (
-                  <motion.button
-                    key={content.content_id}
-                    type="button"
-                    variants={itemVariants}
-                    whileTap={{ scale: 0.99 }}
-                    onClick={() => openContent(content)}
-                    className="w-full text-left px-5 py-4 flex items-center justify-between gap-4 hover:bg-muted/40 transition-colors group"
-                    data-testid={`content-item-${index}`}
-                  >
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <div className="relative shrink-0">
-                        <span className={`flex h-10 w-10 items-center justify-center rounded-xl border ${style.color}`}>
-                          <Icon size={18} strokeWidth={2} />
-                        </span>
-                        {isDone && (
-                          <span className="absolute -bottom-1 -right-1 flex items-center justify-center w-5 h-5 rounded-full bg-emerald-500 text-white ring-2 ring-card shadow-lift-sm">
-                            <CheckCircle2 size={12} strokeWidth={2.8} />
-                          </span>
-                        )}
+                  <div key={item.content_id} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="flex items-start gap-3.5 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-muted flex items-center justify-center shrink-0 mt-0.5">
+                        <Icon size={17} className="text-primary" />
                       </div>
                       <div className="min-w-0">
-                        <p className="text-sm font-bold font-heading text-foreground group-hover:text-primary transition-colors truncate">
-                          {content.title}
-                        </p>
-                        {content.description && (
-                          <p className="text-xs font-body text-muted-foreground truncate mt-0.5">
-                            {content.description}
-                          </p>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs font-semibold text-muted-foreground">#{idx + 1}</span>
+                          <h4 className="font-heading font-semibold text-sm">{item.title}</h4>
+                          <span className="eh-badge-slate text-[10px]">{item.type}</span>
+                          {canManage && item.status !== 'APPROVED' && (
+                            <span className="eh-badge-cobalt text-[10px]">{item.status}</span>
+                          )}
+                        </div>
+                        {item.description && (
+                          <p className="text-xs text-muted-foreground mt-1">{item.description}</p>
                         )}
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2.5 shrink-0">
-                      {isDone && (
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full">
-                          +10 XP Earned
-                        </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {item.file_url && (
+                        <a
+                          href={fileHref}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="eh-btn-outline px-3 py-1.5 text-xs"
+                        >
+                          Open <ExternalLink size={12} />
+                        </a>
                       )}
-                      <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-md bg-muted text-muted-foreground border border-border">
-                        {content.type}
-                      </span>
+                      {user?.role === 'STUDENT' && enrolled && (
+                        <button
+                          onClick={() => handleMarkComplete(item.content_id)}
+                          disabled={isDone}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors ${
+                            isDone
+                              ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20'
+                              : 'bg-background hover:bg-muted border-border text-foreground'
+                          }`}
+                        >
+                          {isDone ? <CheckCircle2 size={14} /> : <Circle size={14} />}
+                          {isDone ? 'Completed' : 'Mark Complete'}
+                        </button>
+                      )}
+                      {canManage && (
+                        <button
+                          onClick={() => handleDeleteContent(item.content_id)}
+                          className="p-2 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                          title="Delete material"
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      )}
                     </div>
-                  </motion.button>
+                  </div>
                 );
               })}
-            </motion.div>
+            </div>
           )}
         </div>
       </div>
-
-      {/* Modern Content Viewer Modal */}
-      <Dialog open={!!activeContent} onOpenChange={closeContent}>
-        <DialogContent className="max-w-4xl w-[95vw] max-h-[88vh] overflow-hidden flex flex-col p-0 rounded-2xl shadow-lift-lg border-border bg-card">
-          <DialogHeader className="px-6 py-4 border-b border-border text-left flex flex-row items-center justify-between">
-            <div>
-              <span className="text-[10px] font-bold uppercase tracking-wider text-primary">
-                Interactive Viewer • {activeContent?.type}
-              </span>
-              <DialogTitle
-                className="text-lg font-bold font-heading text-foreground mt-0.5"
-                data-testid="content-viewer-title"
-              >
-                {activeContent?.title}
-              </DialogTitle>
-            </div>
-            {user?.role === 'STUDENT' && (
-              <span className="eh-badge-teal text-[10px] hidden sm:inline-flex">
-                <CheckCircle2 size={12} /> Auto-Tracks Progress
-              </span>
-            )}
-          </DialogHeader>
-
-          <div className="flex-1 overflow-y-auto p-6 bg-muted/30">
-            <AnimatePresence mode="wait">
-              {activeContent?.type === 'VIDEO' && (
-                <motion.div
-                  key="video"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.2, ease: easeOut }}
-                  className="rounded-xl overflow-hidden bg-black shadow-lift"
-                >
-                  <video
-                    key={activeContent.content_id}
-                    src={`${API_URL}${activeContent.file_url}`}
-                    controls
-                    autoPlay
-                    className="w-full max-h-[65vh]"
-                    data-testid="content-viewer-video"
-                  />
-                </motion.div>
-              )}
-              {activeContent?.type === 'PDF' && (
-                <motion.div
-                  key="pdf"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.2, ease: easeOut }}
-                >
-                  <iframe
-                    key={activeContent.content_id}
-                    src={`${API_URL}${activeContent.file_url}`}
-                    title={activeContent.title}
-                    className="w-full h-[65vh] rounded-xl bg-card border border-border shadow-lift"
-                    data-testid="content-viewer-pdf"
-                  />
-                </motion.div>
-              )}
-              {activeContent?.type === 'MARKDOWN' && (
-                <motion.div
-                  key="markdown"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.2, ease: easeOut }}
-                >
-                  {markdownLoading ? (
-                    <div className="flex flex-col items-center justify-center py-20 gap-3">
-                      <Loader2 className="animate-spin text-primary" size={32} />
-                      <p className="text-xs text-muted-foreground font-body">Loading study notes…</p>
-                    </div>
-                  ) : (
-                    <div className="rounded-xl bg-card border border-border p-6 shadow-lift text-sm font-body text-foreground leading-relaxed whitespace-pre-wrap break-words">
-                      <pre
-                        className="font-body text-sm text-foreground whitespace-pre-wrap break-words"
-                        data-testid="content-viewer-markdown"
-                      >
-                        {markdownText}
-                      </pre>
-                    </div>
-                  )}
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-        </DialogContent>
-      </Dialog>
     </AppLayout>
   );
-};
-
-export default CourseDetail;
+}

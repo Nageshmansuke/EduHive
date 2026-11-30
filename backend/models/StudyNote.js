@@ -4,13 +4,11 @@ const studyNoteSchema = new mongoose.Schema({
   note_id: {
     type: String,
     default: () => `note_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
-    unique: true,
-    index: true
+    unique: true
   },
   user_id: {
     type: String,
-    required: true,
-    index: true
+    required: true
   },
   user_name: String,
   title: {
@@ -43,6 +41,10 @@ const studyNoteSchema = new mongoose.Schema({
     default: () => new Date()
   }
 });
+
+studyNoteSchema.index({ user_id: 1, updated_at: -1 });
+studyNoteSchema.index({ is_public: 1, updated_at: -1 });
+studyNoteSchema.index({ course_id: 1, updated_at: -1 });
 
 const StudyNote = mongoose.model('StudyNote', studyNoteSchema);
 export default StudyNote;

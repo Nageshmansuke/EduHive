@@ -4,7 +4,7 @@ const leaderboardSchema = new mongoose.Schema({
   user_id: {
     type: String,
     required: true,
-    index: true
+    unique: true
   },
   name: String,
   picture: String,

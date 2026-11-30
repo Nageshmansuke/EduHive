@@ -1,26 +1,52 @@
 import express from 'express';
 import User from '../models/User.js';
+import UserSession from '../models/UserSession.js';
 import Course from '../models/Course.js';
 import Poll from '../models/Poll.js';
 import WhiteboardSession from '../models/WhiteboardSession.js';
 import StudyNote from '../models/StudyNote.js';
 import SessionChat from '../models/SessionChat.js';
+import AuditLog from '../models/AuditLog.js';
 import { verifyToken, checkPermission } from '../middleware/auth.js';
-import { deleteUserCascade } from '../utils/cascadeDelete.js';
+import { validate } from '../middleware/validate.js';
+import { paginationQuerySchema } from '../schemas/validation.js';
+import { deleteUserCascade, deleteNoteCascade } from '../utils/cascadeDelete.js';
+import { parsePagination, applyPaginationHeaders, slicePaginatedDocs } from '../utils/pagination.js';
 
 const router = express.Router();
 
-router.get('/users', verifyToken, checkPermission('ADMIN'), async (req, res) => {
+const recordAudit = async (actor, action, target_type, target_id, details = {}) => {
   try {
-    const users = await User.find({}, { _id: 0, password: 0 }).sort({ created_at: -1 });
+    await AuditLog.create({
+      actor_id: actor.user_id,
+      actor_name: actor.name,
+      actor_role: actor.role,
+      action,
+      target_type,
+      target_id,
+      details
+    });
+  } catch (err) {
+    console.error('Audit log write failed:', err.message);
+  }
+};
+
+router.get('/users', verifyToken, checkPermission('ADMIN'), validate({ query: paginationQuerySchema }), async (req, res, next) => {
+  try {
+    const { page, limit, skip } = parsePagination(req.query);
+    const docs = await User.find({}, { _id: 0, password: 0 })
+      .sort({ created_at: -1 })
+      .skip(skip)
+      .limit(limit + 1);
+    const { items: users, hasMore } = slicePaginatedDocs(docs, limit);
+    applyPaginationHeaders(res, { page, limit, hasMore });
     return res.status(200).json(users);
   } catch (error) {
-    console.error('Get users error:', error);
-    return res.status(500).json({ error: 'Failed to fetch users' });
+    return next(error);
   }
 });
 
-router.patch('/users/:user_id/role', verifyToken, checkPermission('ADMIN'), async (req, res) => {
+router.patch('/users/:user_id/role', verifyToken, checkPermission('ADMIN'), async (req, res, next) => {
   try {
     const { role } = req.body;
     if (!['STUDENT', 'TEACHER', 'ADMIN'].includes(role)) {
@@ -57,20 +83,19 @@ router.patch('/users/:user_id/role', verifyToken, checkPermission('ADMIN'), asyn
     user.updated_at = new Date();
     await user.save();
 
-    const updated = await User.findOne({ user_id: user.user_id }, { _id: 0, password: 0 });
+    const { _id, password, ...updated } = user.toObject();
     return res.status(200).json(updated);
   } catch (error) {
-    console.error('Update role error:', error);
-    return res.status(500).json({ error: 'Failed to update role' });
+    return next(error);
   }
 });
 
-router.delete('/users/:user_id', verifyToken, checkPermission('ADMIN'), async (req, res) => {
+router.delete('/users/:user_id', verifyToken, checkPermission('ADMIN'), async (req, res, next) => {
   try {
     if (req.params.user_id === req.user.user_id) {
       return res.status(400).json({ error: 'Cannot delete your own account' });
     }
-    const user = await User.findOne({ user_id: req.params.user_id });
+    const user = await User.findOne({ user_id: req.params.user_id }, { _id: 0, role: 1, email: 1 });
     if (!user) return res.status(404).json({ error: 'User not found' });
 
     if (user.role === 'ADMIN') {
@@ -87,14 +112,112 @@ router.delete('/users/:user_id', verifyToken, checkPermission('ADMIN'), async (r
     const cascadeResult = await deleteUserCascade(req.params.user_id);
     await User.deleteOne({ user_id: req.params.user_id });
 
+    await recordAudit(req.user, 'DELETE_USER', 'USER', req.params.user_id, {
+      target_email: user.email,
+      target_role: user.role
+    });
+
     return res.status(200).json({ message: 'User deleted', ...cascadeResult });
   } catch (error) {
-    console.error('Delete user error:', error);
-    return res.status(500).json({ error: 'Failed to delete user' });
+    return next(error);
   }
 });
 
-router.get('/analytics', verifyToken, checkPermission('ADMIN'), async (req, res) => {
+router.patch('/users/:user_id/block', verifyToken, checkPermission('ADMIN'), async (req, res, next) => {
+  try {
+    const { is_blocked, reason } = req.body;
+    if (req.params.user_id === req.user.user_id) {
+      return res.status(400).json({ error: 'Cannot block your own admin account' });
+    }
+
+    const user = await User.findOne({ user_id: req.params.user_id });
+    if (!user) return res.status(404).json({ error: 'User not found' });
+
+    if (user.role === 'ADMIN' && is_blocked) {
+      const adminCount = await User.countDocuments({ role: 'ADMIN', is_blocked: { $ne: true } });
+      if (adminCount <= 1) {
+        return res.status(400).json({ error: 'Cannot block the last active administrator' });
+      }
+    }
+
+    user.is_blocked = !!is_blocked;
+    user.blocked_reason = !!is_blocked ? (reason || 'Suspended by administrator') : '';
+    user.updated_at = new Date();
+    await user.save();
+
+    if (user.is_blocked) {
+      await UserSession.deleteMany({ user_id: user.user_id });
+
+      if (req.io?.sockets?.sockets) {
+        for (const [, s] of req.io.sockets.sockets) {
+          const socketUserId = s.data?.user?.user_id || s.user?.user_id;
+          if (socketUserId === user.user_id) {
+            s.emit('account_blocked', {
+              error: 'Account suspended',
+              message: user.blocked_reason
+            });
+            s.disconnect(true);
+          }
+        }
+      }
+    }
+
+    await recordAudit(
+      req.user,
+      user.is_blocked ? 'BLOCK_USER' : 'UNBLOCK_USER',
+      'USER',
+      user.user_id,
+      { reason: user.blocked_reason, email: user.email }
+    );
+
+    const { _id, password, ...updated } = user.toObject();
+    return res.status(200).json(updated);
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get('/audit-logs', verifyToken, checkPermission('ADMIN'), async (req, res, next) => {
+  try {
+    const logs = await AuditLog.find({}, { _id: 0 }).sort({ created_at: -1 }).limit(100);
+    return res.status(200).json(logs);
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.delete('/notes/:note_id', verifyToken, checkPermission('ADMIN'), async (req, res, next) => {
+  try {
+    const note = await StudyNote.findOne({ note_id: req.params.note_id });
+    if (!note) return res.status(404).json({ error: 'Note not found' });
+
+    const { removed_attachments } = await deleteNoteCascade(req.params.note_id);
+    await recordAudit(req.user, 'MODERATE_DELETE_NOTE', 'STUDY_NOTE', req.params.note_id, {
+      title: note.title,
+      owner_id: note.user_id
+    });
+    return res.status(200).json({ message: 'Note removed by moderator', removed_attachments });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.delete('/polls/:poll_id', verifyToken, checkPermission('ADMIN'), async (req, res, next) => {
+  try {
+    const poll = await Poll.findOne({ poll_id: req.params.poll_id });
+    if (!poll) return res.status(404).json({ error: 'Poll not found' });
+
+    await Poll.deleteOne({ poll_id: req.params.poll_id });
+    await recordAudit(req.user, 'MODERATE_DELETE_POLL', 'POLL', req.params.poll_id, {
+      question: poll.question
+    });
+    return res.status(200).json({ message: 'Poll removed by moderator' });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get('/analytics', verifyToken, checkPermission('ADMIN'), async (req, res, next) => {
   try {
     const [
       totalUsers,
@@ -138,8 +261,7 @@ router.get('/analytics', verifyToken, checkPermission('ADMIN'), async (req, res)
       recent_users: recentUsers
     });
   } catch (error) {
-    console.error('Get analytics error:', error);
-    return res.status(500).json({ error: 'Failed to fetch analytics' });
+    return next(error);
   }
 });
 

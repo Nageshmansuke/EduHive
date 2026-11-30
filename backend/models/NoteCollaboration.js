@@ -4,13 +4,11 @@ const noteCollaborationSchema = new mongoose.Schema({
   collaboration_id: {
     type: String,
     default: () => `collab_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
-    unique: true,
-    index: true
+    unique: true
   },
   note_id: {
     type: String,
-    required: true,
-    index: true
+    required: true
   },
   owner_id: {
     type: String,
@@ -35,6 +33,9 @@ const noteCollaborationSchema = new mongoose.Schema({
     default: () => new Date()
   }
 });
+
+noteCollaborationSchema.index({ note_id: 1, shared_with: 1 }, { unique: true });
+noteCollaborationSchema.index({ shared_with: 1, created_at: -1 });
 
 const NoteCollaboration = mongoose.model('NoteCollaboration', noteCollaborationSchema);
 export default NoteCollaboration;

@@ -1,4 +1,5 @@
 import fs from 'fs';
+import User from '../models/User.js';
 import Course from '../models/Course.js';
 import Content from '../models/Content.js';
 import StudyNote from '../models/StudyNote.js';
@@ -8,13 +9,27 @@ import StudyGroup from '../models/StudyGroup.js';
 import UserProgress from '../models/UserProgress.js';
 import LeaderboardEntry from '../models/LeaderboardEntry.js';
 import UserSession from '../models/UserSession.js';
-import { resolveUploadPath } from '../middleware/upload.js';
+import WhiteboardSession from '../models/WhiteboardSession.js';
+import { clearWhiteboardState } from '../services/whiteboardState.js';
+import { isPathInsideUploads, unlinkUploadIfUnused } from '../middleware/upload.js';
 
-const unlinkQuiet = (filePath) => {
-  if (!filePath) return;
-  fs.unlink(filePath, (err) => {
-    if (err && err.code !== 'ENOENT') console.error('Failed to remove file:', filePath, err.message);
-  });
+const unlinkSafePathQuiet = async (filePath) => {
+  if (!filePath || !isPathInsideUploads(filePath)) return;
+  try {
+    await fs.promises.unlink(filePath);
+  } catch (err) {
+    if (err.code !== 'ENOENT') console.error('Failed to remove file:', filePath, err.message);
+  }
+};
+
+const cleanupContentFiles = async (items) => {
+  for (const item of items) {
+    if (item.file_url) {
+      await unlinkUploadIfUnused(item.file_url);
+    } else if (item.file_path) {
+      await unlinkSafePathQuiet(item.file_path);
+    }
+  }
 };
 
 /**
@@ -23,9 +38,9 @@ const unlinkQuiet = (filePath) => {
  * user-deletion cascade below, so the two paths can't drift.
  */
 export const deleteCourseCascade = async (course_id) => {
-  const orphanedContent = await Content.find({ course_id });
+  const orphanedContent = await Content.find({ course_id }, { file_url: 1, file_path: 1 });
   await Content.deleteMany({ course_id });
-  orphanedContent.forEach((item) => unlinkQuiet(item.file_path));
+  await cleanupContentFiles(orphanedContent);
   await Course.deleteOne({ course_id });
   return { removed_content: orphanedContent.length };
 };
@@ -36,15 +51,17 @@ export const deleteCourseCascade = async (course_id) => {
  * user-deletion cascade below.
  */
 export const deleteNoteCascade = async (note_id) => {
-  const note = await StudyNote.findOne({ note_id });
-  const orphanedAttachments = await FileAttachment.find({ note_id });
+  const note = await StudyNote.findOne({ note_id }, { _id: 0, file_url: 1 });
+  const orphanedAttachments = await FileAttachment.find({ note_id }, { file_url: 1 });
 
   await StudyNote.deleteOne({ note_id });
   await NoteCollaboration.deleteMany({ note_id });
   await FileAttachment.deleteMany({ note_id });
 
-  if (note?.file_url) unlinkQuiet(resolveUploadPath(note.file_url));
-  orphanedAttachments.forEach((att) => unlinkQuiet(resolveUploadPath(att.file_url)));
+  if (note?.file_url) await unlinkUploadIfUnused(note.file_url);
+  for (const att of orphanedAttachments) {
+    if (att.file_url) await unlinkUploadIfUnused(att.file_url);
+  }
 
   return { removed_attachments: orphanedAttachments.length };
 };
@@ -64,14 +81,41 @@ export const deleteNoteCascade = async (note_id) => {
  *    is gone (active sessions, progress doc, leaderboard entry)
  */
 export const deleteUserCascade = async (user_id) => {
+  const targetUser = await User.findOne({ user_id }, { _id: 0, picture: 1 });
+
   const ownedCourses = await Course.find({ instructor_id: user_id }, { course_id: 1 });
-  for (const course of ownedCourses) {
-    await deleteCourseCascade(course.course_id);
+  if (ownedCourses.length > 0) {
+    const courseIds = ownedCourses.map((c) => c.course_id);
+    const orphanedContent = await Content.find({ course_id: { $in: courseIds } }, { file_url: 1, file_path: 1 });
+    await Content.deleteMany({ course_id: { $in: courseIds } });
+    await cleanupContentFiles(orphanedContent);
+    await Course.deleteMany({ course_id: { $in: courseIds } });
   }
 
-  const ownedNotes = await StudyNote.find({ user_id }, { note_id: 1 });
-  for (const note of ownedNotes) {
-    await deleteNoteCascade(note.note_id);
+  const ownedNotes = await StudyNote.find({ user_id }, { note_id: 1, file_url: 1 });
+  if (ownedNotes.length > 0) {
+    const noteIds = ownedNotes.map((n) => n.note_id);
+    const orphanedAttachments = await FileAttachment.find({ note_id: { $in: noteIds } }, { file_url: 1 });
+
+    await StudyNote.deleteMany({ note_id: { $in: noteIds } });
+    await NoteCollaboration.deleteMany({ note_id: { $in: noteIds } });
+    await FileAttachment.deleteMany({ note_id: { $in: noteIds } });
+
+    for (const note of ownedNotes) {
+      if (note.file_url) await unlinkUploadIfUnused(note.file_url);
+    }
+    for (const att of orphanedAttachments) {
+      if (att.file_url) await unlinkUploadIfUnused(att.file_url);
+    }
+  }
+
+  const ownedWhiteboards = await WhiteboardSession.find({ created_by: user_id }, { session_id: 1, snapshot_url: 1 });
+  if (ownedWhiteboards.length > 0) {
+    ownedWhiteboards.forEach((wb) => clearWhiteboardState(wb.session_id));
+    await WhiteboardSession.deleteMany({ created_by: user_id });
+    for (const wb of ownedWhiteboards) {
+      if (wb.snapshot_url) await unlinkUploadIfUnused(wb.snapshot_url);
+    }
   }
 
   // Also drop any note-sharing grants where this user was the recipient.
@@ -86,8 +130,13 @@ export const deleteUserCascade = async (user_id) => {
   await LeaderboardEntry.deleteOne({ user_id });
   await UserSession.deleteMany({ user_id });
 
+  if (targetUser?.picture && targetUser.picture.startsWith('/uploads/avatars/')) {
+    await unlinkUploadIfUnused(targetUser.picture, { excludeUserId: user_id });
+  }
+
   return {
     removed_courses: ownedCourses.length,
-    removed_notes: ownedNotes.length
+    removed_notes: ownedNotes.length,
+    removed_whiteboards: ownedWhiteboards.length
   };
 };

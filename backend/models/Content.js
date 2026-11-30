@@ -4,13 +4,11 @@ const contentSchema = new mongoose.Schema({
   content_id: {
     type: String,
     default: () => `content_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
-    unique: true,
-    index: true
+    unique: true
   },
   course_id: {
     type: String,
-    required: true,
-    index: true
+    required: true
   },
   title: {
     type: String,
@@ -46,6 +44,8 @@ const contentSchema = new mongoose.Schema({
     default: () => new Date()
   }
 });
+
+contentSchema.index({ course_id: 1, status: 1, order: 1, created_at: 1 });
 
 const Content = mongoose.model('Content', contentSchema);
 export default Content;

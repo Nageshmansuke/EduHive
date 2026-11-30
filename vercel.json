@@ -1,25 +1,9 @@
 {
-  "services": {
-    "frontend": {
-      "framework": "create-react-app",
-      "root": "frontend/",
-      "installCommand": "npm install --legacy-peer-deps",
-      "buildCommand": "CI=false DISABLE_ESLINT_PLUGIN=true npm run build",
-      "outputDirectory": "build",
-      "rewrites": [
-        { "source": "/(.*)", "destination": "/index.html" }
-      ]
-    },
-    "backend": {
-      "framework": "express",
-      "root": "backend/",
-      "entrypoint": "app.js"
-    }
-  },
+  "framework": "create-react-app",
+  "installCommand": "cd frontend && npm install --legacy-peer-deps",
+  "buildCommand": "cd frontend && CI=false DISABLE_ESLINT_PLUGIN=true npm run build",
+  "outputDirectory": "frontend/build",
   "rewrites": [
-    { "source": "/api/(.*)", "destination": { "service": "backend" } },
-    { "source": "/socket.io/(.*)", "destination": { "service": "backend" } },
-    { "source": "/uploads/(.*)", "destination": { "service": "backend" } },
-    { "source": "/(.*)", "destination": { "service": "frontend" } }
+    { "source": "/(.*)", "destination": "/index.html" }
   ]
 }

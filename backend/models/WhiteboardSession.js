@@ -4,8 +4,7 @@ const whiteboardSessionSchema = new mongoose.Schema({
   session_id: {
     type: String,
     default: () => `wb_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
-    unique: true,
-    index: true
+    unique: true
   },
   name: {
     type: String,
@@ -13,8 +12,7 @@ const whiteboardSessionSchema = new mongoose.Schema({
   },
   created_by: {
     type: String,
-    required: true,
-    index: true
+    required: true
   },
   creator_name: String,
   course_id: String,
@@ -43,6 +41,10 @@ const whiteboardSessionSchema = new mongoose.Schema({
     default: () => new Date()
   }
 });
+
+whiteboardSessionSchema.index({ course_id: 1, created_at: -1 });
+whiteboardSessionSchema.index({ created_by: 1, created_at: -1 });
+whiteboardSessionSchema.index({ is_active: 1 });
 
 const WhiteboardSession = mongoose.model('WhiteboardSession', whiteboardSessionSchema);
 export default WhiteboardSession;
