@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import bcrypt from 'bcryptjs';
+import bcrypt from 'bcrypt';
 import { v4 as uuidv4 } from 'uuid';
 
 const userSchema = new mongoose.Schema({
@@ -77,12 +77,11 @@ const userSchema = new mongoose.Schema({
   }
 }, { timestamps: false });
 
-userSchema.pre('save', async function(next) {
+userSchema.pre('save', async function() {
   if (this.isModified('password') && this.password) {
     this.password = await bcrypt.hash(this.password, 10);
   }
   this.updated_at = new Date();
-  next();
 });
 
 userSchema.methods.comparePassword = async function(candidatePassword) {

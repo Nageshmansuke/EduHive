@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import axios from 'axios';
 import { useAuth } from '../contexts/AuthContext';
 import { useSocket } from '../contexts/SocketContext';
@@ -71,8 +71,9 @@ export default function Polls() {
 
   useEffect(() => {
     if (!socket) return;
+    // Broadcasts go to everyone, so they never contain anyone's own vote: keep ours.
     const onUpdated = (updated) => {
-      setPolls((prev) => prev.map((p) => (p.poll_id === updated.poll_id ? updated : p)));
+      setPolls((prev) => prev.map((p) => (p.poll_id === updated.poll_id ? { ...updated, my_vote: p.my_vote } : p)));
     };
     socket.on('poll_updated', onUpdated);
     socket.on('poll_closed', onUpdated);
@@ -81,6 +82,20 @@ export default function Polls() {
       socket.off('poll_closed', onUpdated);
     };
   }, [socket]);
+
+  // Subscribe to the polls on screen; again after a reconnect, when rooms are lost.
+  const pollIds = useMemo(() => polls.map((p) => p.poll_id).join(','), [polls]);
+  useEffect(() => {
+    if (!socket || !pollIds) return undefined;
+    const poll_ids = pollIds.split(',');
+    const subscribe = () => socket.emit('join_poll_rooms', { poll_ids });
+    if (socket.connected) subscribe();
+    socket.on('connect', subscribe);
+    return () => {
+      socket.off('connect', subscribe);
+      socket.emit('leave_poll_rooms', { poll_ids });
+    };
+  }, [socket, pollIds]);
 
   const handleCreatePoll = async (e) => {
     e.preventDefault();
@@ -194,7 +209,7 @@ export default function Polls() {
           <div className="grid md:grid-cols-2 gap-6">
             {polls.map((poll) => {
               const totalVotes = (poll.options || []).reduce((sum, o) => sum + (o.votes || 0), 0);
-              const myVote = (poll.voters || []).find((v) => v.user_id === user?.user_id);
+              const myVote = poll.my_vote;
               const canClose = poll.is_active && (poll.created_by === user?.user_id || user?.role === 'ADMIN');
 
               return (
@@ -228,7 +243,7 @@ export default function Polls() {
                   <div className="space-y-2.5">
                     {(poll.options || []).map((opt) => {
                       const pct = totalVotes > 0 ? Math.round((opt.votes / totalVotes) * 100) : 0;
-                      const isMyChoice = myVote?.option_id === opt.option_id;
+                      const isMyChoice = myVote === opt.option_id;
                       const canVote = user?.role === 'STUDENT' && poll.is_active && !myVote;
 
                       return (

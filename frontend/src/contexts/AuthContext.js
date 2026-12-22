@@ -42,12 +42,12 @@ export const AuthProvider = ({ children }) => {
     checkAuth();
   }, [checkAuth]);
 
-  const handleRegister = async (email, password, name, role = 'STUDENT') => {
+  const handleRegister = async (email, password, name) => {
     setError(null);
     try {
       const response = await axios.post(
         `${API_URL}/api/auth/register`,
-        { email, password, name, role },
+        { email, password, name },
         { withCredentials: true }
       );
 

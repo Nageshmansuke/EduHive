@@ -1,6 +1,5 @@
 import express from 'express';
 import User from '../models/User.js';
-import UserSession from '../models/UserSession.js';
 import Course from '../models/Course.js';
 import Poll from '../models/Poll.js';
 import WhiteboardSession from '../models/WhiteboardSession.js';
@@ -11,6 +10,8 @@ import { verifyToken, checkPermission } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { paginationQuerySchema } from '../schemas/validation.js';
 import { deleteUserCascade, deleteNoteCascade } from '../utils/cascadeDelete.js';
+import { revokeAllSessions } from '../services/authService.js';
+import { invalidateTags } from '../utils/cache.js';
 import { parsePagination, applyPaginationHeaders, slicePaginatedDocs } from '../utils/pagination.js';
 
 const router = express.Router();
@@ -83,6 +84,11 @@ router.patch('/users/:user_id/role', verifyToken, checkPermission('ADMIN'), asyn
     user.updated_at = new Date();
     await user.save();
 
+    // New permissions apply at once: old sessions and sockets carry the old role.
+    await revokeAllSessions(req.io, user.user_id);
+    invalidateTags('leaderboard');
+    await recordAudit(req.user, 'CHANGE_ROLE', 'USER', user.user_id, { new_role: role, email: user.email });
+
     const { _id, password, ...updated } = user.toObject();
     return res.status(200).json(updated);
   } catch (error) {
@@ -111,6 +117,8 @@ router.delete('/users/:user_id', verifyToken, checkPermission('ADMIN'), async (r
     // leaderboard/session record for a user that no longer exists.
     const cascadeResult = await deleteUserCascade(req.params.user_id);
     await User.deleteOne({ user_id: req.params.user_id });
+    await revokeAllSessions(req.io, req.params.user_id);
+    invalidateTags('courses', 'course-list', 'leaderboard');
 
     await recordAudit(req.user, 'DELETE_USER', 'USER', req.params.user_id, {
       target_email: user.email,
@@ -146,21 +154,9 @@ router.patch('/users/:user_id/block', verifyToken, checkPermission('ADMIN'), asy
     await user.save();
 
     if (user.is_blocked) {
-      await UserSession.deleteMany({ user_id: user.user_id });
-
-      if (req.io?.sockets?.sockets) {
-        for (const [, s] of req.io.sockets.sockets) {
-          const socketUserId = s.data?.user?.user_id || s.user?.user_id;
-          if (socketUserId === user.user_id) {
-            s.emit('account_blocked', {
-              error: 'Account suspended',
-              message: user.blocked_reason
-            });
-            s.disconnect(true);
-          }
-        }
-      }
+      req.io.to(`user:${user.user_id}`).emit('account_blocked', { error: 'Account suspended', message: user.blocked_reason });
     }
+    await revokeAllSessions(req.io, user.user_id);
 
     await recordAudit(
       req.user,

@@ -53,6 +53,11 @@ export default function StudyNotes() {
   const [file, setFile] = useState(null);
   const [saving, setSaving] = useState(false);
 
+  const [sharingNote, setSharingNote] = useState(null);
+  const [collaborators, setCollaborators] = useState([]);
+  const [shareEmail, setShareEmail] = useState('');
+  const [sharePermission, setSharePermission] = useState('VIEW');
+
   const loadNotes = async (targetPage = 1, append = false) => {
     if (append) setLoadingMore(true);
     else setLoading(true);
@@ -78,7 +83,7 @@ export default function StudyNotes() {
         toast.error(msg);
       }
       if (!append && sharedRes.status === 'fulfilled' && sharedRes.value) {
-        setSharedNotes((sharedRes.value.data || []).map((item) => item.note).filter(Boolean));
+        setSharedNotes((sharedRes.value.data || []).filter((item) => item.note).map((item) => ({ ...item.note, my_permission: item.permission_level })));
       }
     } finally {
       setLoading(false);
@@ -138,7 +143,7 @@ export default function StudyNotes() {
       if (editingNote) {
         const res = await axios.patch(
           `${API_URL}/api/notes/${editingNote.note_id}`,
-          { title, content, tags, is_public: isPublic },
+          { title, content, tags, is_public: isPublic, expected_version: editingNote.version ?? undefined },
           { withCredentials: true }
         );
         setNotes((prev) => prev.map((n) => (n.note_id === res.data.note_id ? res.data : n)));
@@ -167,9 +172,55 @@ export default function StudyNotes() {
       setModalOpen(false);
       await loadNotes();
     } catch (err) {
+      const current = err.response?.data?.current;
+      if (err.response?.status === 409 && current) {
+        // Keep what they typed and rebase on the newer version, so saving again is a
+        // deliberate choice and not a silent overwrite.
+        setEditingNote({ ...current, conflict: true });
+        toast.error('Someone else changed this note while you were editing. Review their version below.');
+        return;
+      }
       toast.error(err.response?.data?.error || 'Failed to save note');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const loadCollaborators = async (noteId) => {
+    const res = await axios.get(`${API_URL}/api/notes/${noteId}/collaborators`, { withCredentials: true });
+    setCollaborators(res.data || []);
+  };
+
+  const openShare = (note) => {
+    setSharingNote(note);
+    setCollaborators([]);
+    setShareEmail('');
+    setSharePermission('VIEW');
+    loadCollaborators(note.note_id).catch(() => toast.error('Failed to load collaborators'));
+  };
+
+  const handleShare = async (e) => {
+    e.preventDefault();
+    try {
+      const res = await axios.post(
+        `${API_URL}/api/notes/${sharingNote.note_id}/share`,
+        { email: shareEmail.trim(), permission_level: sharePermission },
+        { withCredentials: true }
+      );
+      toast.success(`Shared with ${res.data.shared_with_name}`);
+      setShareEmail('');
+      await loadCollaborators(sharingNote.note_id);
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to share note');
+    }
+  };
+
+  const handleUnshare = async (collab) => {
+    try {
+      await axios.delete(`${API_URL}/api/notes/${sharingNote.note_id}/share/${collab.collaboration_id}`, { withCredentials: true });
+      setCollaborators((prev) => prev.filter((c) => c.collaboration_id !== collab.collaboration_id));
+    } catch (err) {
+      toast.error('Failed to remove access');
     }
   };
 
@@ -254,6 +305,7 @@ export default function StudyNotes() {
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
             {displayedNotes.map((note) => {
               const isOwner = note.user_id === user?.user_id || user?.role === 'ADMIN';
+              const canEdit = isOwner || note.my_permission === 'EDIT';
               const fileHref = note.file_url?.startsWith('http') ? note.file_url : `${API_URL}${note.file_url}`;
               return (
                 <div key={note.note_id} className="eh-panel p-5 flex flex-col justify-between gap-4">
@@ -301,14 +353,23 @@ export default function StudyNotes() {
                           <ExternalLink size={15} />
                         </a>
                       )}
+                      {canEdit && (
+                        <button
+                          onClick={() => openEdit(note)}
+                          className="p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted"
+                          title="Edit note" aria-label="Edit note"
+                        >
+                          <Edit3 size={15} />
+                        </button>
+                      )}
                       {isOwner && (
                         <>
                           <button
-                            onClick={() => openEdit(note)}
+                            onClick={() => openShare(note)}
                             className="p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted"
-                            title="Edit note"
+                            title="Share note" aria-label="Share note"
                           >
-                            <Edit3 size={15} />
+                            <Share2 size={15} />
                           </button>
                           <button
                             onClick={() => handleDelete(note.note_id)}
@@ -352,6 +413,13 @@ export default function StudyNotes() {
             </DialogTitle>
           </DialogHeader>
           <form onSubmit={handleSave} className="space-y-4 mt-2">
+            {editingNote?.conflict && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs space-y-1.5" role="alert">
+                <p className="font-semibold">Current saved version:</p>
+                <p className="whitespace-pre-wrap max-h-32 overflow-y-auto">{editingNote.content || '(empty)'}</p>
+                <p>Your text is still in the form. Saving now replaces the version above.</p>
+              </div>
+            )}
             <div>
               <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
                 Title
@@ -411,7 +479,7 @@ export default function StudyNotes() {
               />
             </div>
 
-            <label className="flex items-center gap-2.5 text-sm cursor-pointer">
+            {(!editingNote || editingNote.user_id === user?.user_id || user?.role === 'ADMIN') && (<label className="flex items-center gap-2.5 text-sm cursor-pointer">
               <input
                 type="checkbox"
                 checked={isPublic}
@@ -419,12 +487,39 @@ export default function StudyNotes() {
                 className="rounded border-border"
               />
               <span>Make this note public to the EduHive community</span>
-            </label>
+            </label>)}
 
             <button type="submit" disabled={saving} className="eh-btn-primary w-full py-2.5">
               {saving ? 'Saving...' : editingNote ? 'Save Changes' : 'Create Note'}
             </button>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(sharingNote)} onOpenChange={(open) => !open && setSharingNote(null)}>
+        <DialogContent className="sm:max-w-md rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="font-heading text-lg font-bold">Share note</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleShare} className="flex flex-col sm:flex-row gap-2 mt-2">
+            <input
+              type="email" required value={shareEmail} onChange={(e) => setShareEmail(e.target.value)}
+              placeholder="classmate@example.com" aria-label="Email address" className="eh-input flex-1"
+            />
+            <select value={sharePermission} onChange={(e) => setSharePermission(e.target.value)} aria-label="Permission" className="eh-input sm:w-28">
+              <option value="VIEW">Can view</option>
+              <option value="EDIT">Can edit</option>
+            </select>
+            <button type="submit" className="eh-btn-primary px-4 py-2">Share</button>
+          </form>
+          <ul className="space-y-2">
+            {collaborators.map((c) => (
+              <li key={c.collaboration_id} className="flex items-center justify-between gap-2 text-sm p-2 rounded-xl bg-muted/50">
+                <span className="truncate">{c.shared_with_name} <span className="text-muted-foreground">({c.permission_level === 'EDIT' ? 'can edit' : 'can view'})</span></span>
+                <button onClick={() => handleUnshare(c)} className="text-xs text-destructive shrink-0">Remove</button>
+              </li>
+            ))}
+          </ul>
         </DialogContent>
       </Dialog>
     </AppLayout>

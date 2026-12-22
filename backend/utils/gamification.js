@@ -1,6 +1,9 @@
 import User from '../models/User.js';
 import LeaderboardEntry from '../models/LeaderboardEntry.js';
 import UserProgress from '../models/UserProgress.js';
+import StudyNote from '../models/StudyNote.js';
+import { invalidateTags } from './cache.js';
+import { userTag } from '../services/authService.js';
 
 // Centralized point values for automatic, server-decided awards. Keeping
 // these in one place means no route ever needs to trust a client-supplied
@@ -13,32 +16,50 @@ export const POINTS = {
   QUIZ_MAX: 20
 };
 
+// Notes past this many per day still save, they just stop earning points.
+export const MAX_REWARDED_NOTES_PER_DAY = 5;
+
 /**
- * Awards `points` to `user_id`, keeping User.points/tier and the
- * LeaderboardEntry projection in sync. This is the single place that should
- * ever mutate points so the leaderboard can't drift from the user record.
+ * The only place that changes points. A single atomic update, so two awards
+ * arriving together cannot overwrite each other (the previous read-modify-save
+ * could lose one). Students only.
  */
 export const awardPoints = async (user_id, points, reason) => {
   if (!points || points <= 0) return null;
 
-  const user = await User.findOne({ user_id });
+  const total = { $add: [{ $ifNull: ['$points', 0] }, points] };
+  const user = await User.findOneAndUpdate(
+    { user_id, role: 'STUDENT' },
+    [{
+      $set: {
+        points: total,
+        tier: {
+          $switch: {
+            branches: [
+              { case: { $gte: [total, 5000] }, then: 'PLATINUM' },
+              { case: { $gte: [total, 2000] }, then: 'GOLD' },
+              { case: { $gte: [total, 500] }, then: 'SILVER' }
+            ],
+            default: 'BRONZE'
+          }
+        },
+        updated_at: '$$NOW'
+      }
+    }],
+    { returnDocument: 'after', updatePipeline: true, projection: { _id: 0, name: 1, picture: 1, points: 1, tier: 1 } }
+  ).lean();
   if (!user) return null;
 
-  // Points / leaderboard are student-only — teachers and admins never earn.
-  if (user.role !== 'STUDENT') return null;
-
-  user.points += points;
-  user.updateTier();
-  await user.save();
-
-  await LeaderboardEntry.findOneAndUpdate(
+  await LeaderboardEntry.updateOne(
     { user_id },
     {
-      $inc: { points, weekly_points: points, monthly_points: points },
+      $inc: { weekly_points: points, monthly_points: points },
+      $max: { points: user.points },
       $set: { name: user.name, picture: user.picture, tier: user.tier, last_updated: new Date() }
     },
     { upsert: true }
   );
+  invalidateTags(userTag(user_id));
 
   return { points: user.points, tier: user.tier, added: points, reason };
 };
@@ -81,6 +102,7 @@ export const BADGE_CATALOG = [
 // caller is responsible for saving. Never trusts a client-supplied badge id.
 export const evaluateBadges = (progress) => {
   const newlyAwarded = [];
+  progress.badges = progress.badges || [];
   for (const badge of BADGE_CATALOG) {
     if (!progress.badges.includes(badge.id) && badge.check(progress)) {
       progress.badges.push(badge.id);
@@ -98,96 +120,85 @@ export const getOrCreateProgress = async (user_id) => {
   return UserProgress.findOneAndUpdate(
     { user_id },
     { $setOnInsert: { user_id } },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
 };
 
-/**
- * Shared side-effect for "a piece of content was completed", used by
- * routes/progress.js (POST /track/content) and the demo data seed script.
- * Keeping this in one place means both entry points score/streak/badge a
- * completion identically instead of the seed script re-deriving its own
- * copy of the scoring rules.
- */
-export const trackContentCompletion = async (user_id, content_id, time_spent = 0) => {
-  const progress = await getOrCreateProgress(user_id);
-
-  const existing = progress.content_completed.find((c) => c.content_id === content_id);
-  const isFirstCompletion = !existing;
-  if (!existing) {
-    progress.content_completed.push({
-      content_id,
-      completed_at: new Date(),
-      time_spent: time_spent || 0
-    });
-  } else {
-    existing.completed_at = new Date();
-    existing.time_spent = (existing.time_spent || 0) + (time_spent || 0);
-  }
-
-  progress.total_study_time = (progress.total_study_time || 0) + (time_spent || 0);
+/** Recompute streak and badges after an activity and persist both. */
+const recordActivity = async (progress) => {
   touchStreak(progress);
   const newlyAwardedBadges = evaluateBadges(progress);
-  progress.updated_at = new Date();
-  await progress.save();
+  await UserProgress.updateOne(
+    { user_id: progress.user_id },
+    {
+      $set: { streak_days: progress.streak_days, last_activity: progress.last_activity, updated_at: new Date() },
+      ...(newlyAwardedBadges.length ? { $addToSet: { badges: { $each: newlyAwardedBadges.map((b) => b.id) } } } : {})
+    }
+  );
+  return newlyAwardedBadges;
+};
 
-  if (isFirstCompletion) {
-    await awardPoints(user_id, POINTS.CONTENT_COMPLETE, 'Completed course content');
+const readProgress = (user_id) => UserProgress.findOne({ user_id }, { _id: 0 }).lean();
+
+/**
+ * Student finished a content item. The "not already completed" test is part of
+ * the update filter, so a double click or replay can only ever be paid once.
+ */
+export const trackContentCompletion = async (user_id, content_id, time_spent = 0) => {
+  await getOrCreateProgress(user_id);
+  const minutes = Math.max(0, Number(time_spent) || 0);
+
+  const first = await UserProgress.updateOne(
+    { user_id, 'content_completed.content_id': { $ne: content_id } },
+    {
+      $push: { content_completed: { content_id, completed_at: new Date(), time_spent: minutes } },
+      $inc: { total_study_time: minutes }
+    }
+  );
+  const isFirstCompletion = first.modifiedCount === 1;
+  if (!isFirstCompletion) {
+    await UserProgress.updateOne(
+      { user_id, 'content_completed.content_id': content_id },
+      { $set: { 'content_completed.$.completed_at': new Date() }, $inc: { 'content_completed.$.time_spent': minutes, total_study_time: minutes } }
+    );
   }
 
+  const progress = await readProgress(user_id);
+  const newlyAwardedBadges = await recordActivity(progress);
+  if (isFirstCompletion) await awardPoints(user_id, POINTS.CONTENT_COMPLETE, 'Completed course content');
   return { progress, newlyAwardedBadges };
 };
 
-/**
- * Shared side-effect for "a quiz was attempted", used by routes/progress.js
- * (POST /track/quiz) and the demo data seed script.
- */
-export const trackQuizAttempt = async (user_id, quiz_id, score, total_questions) => {
-  const progress = await getOrCreateProgress(user_id);
+/** Student attempted a quiz. Every attempt is recorded; only a trusted, first score per quiz can earn points. */
+export const trackQuizAttempt = async (user_id, quiz_id, score, total_questions, { award = true } = {}) => {
+  await getOrCreateProgress(user_id);
+  const attempt = { quiz_id, score, total_questions, attempted_at: new Date() };
 
-  progress.quiz_attempts.push({
-    quiz_id,
-    score,
-    total_questions,
-    attempted_at: new Date()
-  });
+  const first = await UserProgress.updateOne(
+    { user_id, 'quiz_attempts.quiz_id': { $ne: quiz_id } },
+    { $push: { quiz_attempts: attempt } }
+  );
+  const isFirstAttempt = first.modifiedCount === 1;
+  if (!isFirstAttempt) await UserProgress.updateOne({ user_id }, { $push: { quiz_attempts: attempt } });
 
-  touchStreak(progress);
-  const newlyAwardedBadges = evaluateBadges(progress);
-  progress.updated_at = new Date();
-  await progress.save();
-
-  const pointsEarned = Math.round((score / total_questions) * POINTS.QUIZ_MAX);
-  if (pointsEarned > 0) {
-    await awardPoints(user_id, pointsEarned, `Quiz score ${score}/${total_questions}`);
-  }
-
+  const progress = await readProgress(user_id);
+  const newlyAwardedBadges = await recordActivity(progress);
+  const pointsEarned = award && isFirstAttempt ? Math.round((score / total_questions) * POINTS.QUIZ_MAX) : 0;
+  if (pointsEarned > 0) await awardPoints(user_id, pointsEarned, `Quiz score ${score}/${total_questions}`);
   return { progress, newlyAwardedBadges, pointsEarned };
 };
 
-/**
- * Shared side-effect for "a note was created", used by routes/notes.js.
- * Mirrors what POST /api/progress/track/note does so the two entry points
- * (creating a note directly vs. the standalone tracking endpoint) can never
- * drift out of sync, and awards the standard note-creation point bonus.
- */
-export const trackNoteCreated = async (user_id) => {
-  const user = await User.findOne({ user_id });
-  // Progress tracking is student-only.
-  if (!user || user.role !== 'STUDENT') return null;
+/** Student created a note. */
+export const trackNoteCreated = async (user) => {
+  if (user.role !== 'STUDENT') return null;
+  await getOrCreateProgress(user.user_id);
+  await UserProgress.updateOne({ user_id: user.user_id }, { $inc: { notes_created: 1 } });
+  const progress = await readProgress(user.user_id);
+  await recordActivity(progress);
 
-  const progress = await UserProgress.findOneAndUpdate(
-    { user_id },
-    { $setOnInsert: { user_id } },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
-  );
-
-  progress.notes_created = (progress.notes_created || 0) + 1;
-  touchStreak(progress);
-  evaluateBadges(progress);
-  progress.updated_at = new Date();
-  await progress.save();
-
-  await awardPoints(user_id, POINTS.NOTE_CREATED, 'Created a study note');
+  const startOfDay = new Date();
+  startOfDay.setUTCHours(0, 0, 0, 0);
+  const today = await StudyNote.countDocuments({ user_id: user.user_id, created_at: { $gte: startOfDay } });
+  if (today <= MAX_REWARDED_NOTES_PER_DAY) await awardPoints(user.user_id, POINTS.NOTE_CREATED, 'Created a study note');
   return progress;
 };

@@ -1,290 +1,218 @@
 import WhiteboardSession from '../models/WhiteboardSession.js';
+import { isRedisEnabled } from '../config/redis.js';
+import { log } from '../utils/logger.js';
 
+/**
+ * Live whiteboard strokes.
+ *
+ * Strokes arrive many times per second, so they are applied in memory, broadcast
+ * at once, and written to MongoDB in one batch after 2 s of quiet, or at the
+ * latest every 10 s while drawing continues (write-behind). A crash can lose at
+ * most those last seconds; a normal shutdown flushes everything first.
+ *
+ * With several instances, each operation is also sent to the other instances
+ * holding the same board, and an instance opening a board asks its peers for
+ * their copy because MongoDB may be a few seconds behind.
+ */
 export const MAX_WHITEBOARD_ACTIONS = 3000;
-export const WHITEBOARD_AUTOSAVE_MS = 2000;
-const DELETED_TOMBSTONE_TTL_MS = 5 * 60 * 1000;
+const AUTOSAVE_QUIET_MS = 2000;
+const AUTOSAVE_MAX_WAIT_MS = 10_000;
 
-// session_id -> { actions: [], sockets: Map<socket.id, { user_id, name, can_draw }>, created_at, last_activity }
-const whiteboardStates = new Map();
-const whiteboardSaveTimers = new Map();
-const deletedSessions = new Map(); // session_id -> deletedAt ms
-const inFlightFlushes = new Map(); // session_id -> Promise<boolean>
+const boards = new Map(); // id -> { actions, sockets, dirtySince, last_activity, loading }
+const timers = new Map();
+const flushing = new Map();
+let clusterIo = null;
 
-export const cancelWhiteboardAutosave = (sessionId) => {
-  if (whiteboardSaveTimers.has(sessionId)) {
-    clearTimeout(whiteboardSaveTimers.get(sessionId));
-    whiteboardSaveTimers.delete(sessionId);
-  }
+const cancelTimer = (id) => {
+  clearTimeout(timers.get(id));
+  timers.delete(id);
 };
 
-export const flushWhiteboardToDb = async (sessionId) => {
-  if (deletedSessions.has(sessionId)) return true;
-  const session = whiteboardStates.get(sessionId);
-  if (!session) return true;
-
-  if (inFlightFlushes.has(sessionId)) {
-    return inFlightFlushes.get(sessionId);
+const flush = async (id) => {
+  const board = boards.get(id);
+  if (!board?.dirtySince) return true;
+  if (flushing.has(id)) {
+    await flushing.get(id);
+    return flush(id); // strokes may have arrived while that write was running
   }
-
-  const flushPromise = (async () => {
+  const job = (async () => {
+    const dirtySince = board.dirtySince;
+    board.dirtySince = null;
     try {
-      await WhiteboardSession.updateOne(
-        { session_id: sessionId },
-        {
-          $set: {
-            actions: session.actions,
-            actions_updated_at: new Date()
-          }
-        }
-      );
+      await WhiteboardSession.updateOne({ session_id: id }, { $set: { actions: board.actions, actions_updated_at: new Date() } });
       return true;
-    } catch (error) {
-      console.error(`Whiteboard autosave failed for ${sessionId}:`, error.message);
+    } catch (err) {
+      board.dirtySince = board.dirtySince || dirtySince;
+      log.error('whiteboard save failed', { session_id: id, error: err.message });
       return false;
     } finally {
-      inFlightFlushes.delete(sessionId);
+      flushing.delete(id);
     }
   })();
-
-  inFlightFlushes.set(sessionId, flushPromise);
-  return flushPromise;
+  flushing.set(id, job);
+  return job;
 };
 
-export const scheduleWhiteboardAutosave = (sessionId) => {
-  if (deletedSessions.has(sessionId)) return;
-  cancelWhiteboardAutosave(sessionId);
-  const timer = setTimeout(async () => {
-    whiteboardSaveTimers.delete(sessionId);
-    const ok = await flushWhiteboardToDb(sessionId);
-    if (!ok && whiteboardStates.has(sessionId) && !deletedSessions.has(sessionId)) {
-      // Retry later so latest strokes are not silently lost on transient DB errors.
-      scheduleWhiteboardAutosave(sessionId);
+const schedule = (id) => {
+  const board = boards.get(id);
+  if (!board) return;
+  board.dirtySince = board.dirtySince || Date.now();
+  cancelTimer(id);
+  const wait = Math.max(0, Math.min(AUTOSAVE_QUIET_MS, board.dirtySince + AUTOSAVE_MAX_WAIT_MS - Date.now()));
+  timers.set(id, setTimeout(async () => {
+    timers.delete(id);
+    if (!(await flush(id)) && boards.has(id)) setTimeout(() => boards.has(id) && schedule(id), AUTOSAVE_QUIET_MS).unref();
+  }, wait));
+};
+
+const mutate = (board, op) => {
+  if (op.type === 'add') {
+    if (board.actions.some((a) => a.id === op.action.id)) return; // re-delivered stroke
+    board.actions.push(op.action);
+    if (board.actions.length > MAX_WHITEBOARD_ACTIONS) board.actions.splice(0, board.actions.length - MAX_WHITEBOARD_ACTIONS);
+  } else if (op.type === 'remove') {
+    board.actions = board.actions.filter((a) => a.id !== op.id);
+  } else if (op.type === 'clear') {
+    board.actions = [];
+  } else if (op.type === 'replace') {
+    board.actions = op.actions.slice(-MAX_WHITEBOARD_ACTIONS);
+  }
+  board.last_activity = Date.now();
+};
+
+const tellPeers = (message) => {
+  if (clusterIo) clusterIo.serverSideEmit('wb_cluster', message);
+};
+
+export const initWhiteboardCluster = (io) => {
+  if (!isRedisEnabled()) return;
+  clusterIo = io;
+  io.on('wb_cluster', (msg) => {
+    const board = boards.get(msg.id);
+    if (!board) return;
+    if (msg.kind === 'op') {
+      if (board.loading) board.pending.push(msg.op);
+      else mutate(board, msg.op); // the sending instance does the saving
+    } else if (msg.kind === 'permission') {
+      setPermission(board, msg.userId, msg.canDraw);
+    } else if (msg.kind === 'drop') {
+      dropBoard(msg.id);
     }
-  }, WHITEBOARD_AUTOSAVE_MS);
-  whiteboardSaveTimers.set(sessionId, timer);
+  });
+  io.on('wb_fetch', (id, reply) => {
+    const board = boards.get(id);
+    reply(board && !board.loading ? { actions: board.actions, at: board.last_activity } : null);
+  });
 };
 
-/**
- * Initialize (if cold) or join an in-memory whiteboard room.
- */
-export const initOrJoinWhiteboard = (sessionId, savedActions, socketId, participant, maxParticipants) => {
-  deletedSessions.delete(sessionId);
+const loadActions = async (id) => {
+  if (clusterIo) {
+    try {
+      const copies = (await clusterIo.serverSideEmitWithAck('wb_fetch', id)).filter(Boolean);
+      if (copies.length) return copies.sort((a, b) => b.at - a.at)[0].actions;
+    } catch (err) {
+      log.warn('whiteboard peer fetch failed; using the database copy', { error: err.message });
+    }
+  }
+  const saved = await WhiteboardSession.findOne({ session_id: id }, { _id: 0, actions: 1 }).lean();
+  return Array.isArray(saved?.actions) ? saved.actions : [];
+};
 
-  if (!whiteboardStates.has(sessionId)) {
-    const initialActions = Array.isArray(savedActions) ? savedActions : [];
-    whiteboardStates.set(sessionId, {
-      actions: initialActions.slice(-MAX_WHITEBOARD_ACTIONS),
-      sockets: new Map(),
-      created_at: new Date(),
-      last_activity: new Date()
+/** Register a socket on a board, loading it if this instance does not hold it. Returns the strokes. */
+export const joinWhiteboard = async (id, socketId, participant) => {
+  let board = boards.get(id);
+  if (!board) {
+    board = { actions: [], sockets: new Map(), dirtySince: null, last_activity: Date.now(), pending: [] };
+    // Everyone arriving during the load awaits this same promise.
+    board.loading = loadActions(id).then((actions) => {
+      board.actions = actions.slice(-MAX_WHITEBOARD_ACTIONS);
+      board.pending.forEach((op) => mutate(board, op));
+      board.pending = [];
+      board.loading = null;
+    }).catch((err) => {
+      if (boards.get(id) === board) boards.delete(id);
+      throw err;
     });
+    boards.set(id, board);
   }
-
-  const session = whiteboardStates.get(sessionId);
-  if (!session.sockets.has(socketId) && session.sockets.size >= maxParticipants) {
-    return { ok: false, reason: 'This whiteboard session is at full capacity' };
-  }
-
-  session.sockets.set(socketId, participant);
-  session.last_activity = new Date();
-
-  return {
-    ok: true,
-    state: {
-      actions: session.actions,
-      participant_count: session.sockets.size,
-      can_draw: participant.can_draw
-    }
-  };
+  board.sockets.set(socketId, participant);
+  if (board.loading) await board.loading;
+  board.last_activity = Date.now();
+  return board.actions;
 };
 
-/**
- * Remove a socket from a whiteboard room; flush and drop state if empty
- * (re-checking state identity and emptiness after await to prevent reconnect races).
- */
-export const leaveWhiteboardSocket = async (sessionId, socketId) => {
-  const session = whiteboardStates.get(sessionId);
-  if (!session || !session.sockets.has(socketId)) {
-    return { left: false, empty: false, participant_count: session?.sockets.size || 0 };
-  }
-
-  session.sockets.delete(socketId);
-  session.last_activity = new Date();
-
-  if (session.sockets.size === 0) {
-    cancelWhiteboardAutosave(sessionId);
-    const flushed = await flushWhiteboardToDb(sessionId);
-    const current = whiteboardStates.get(sessionId);
-    if (flushed && current === session && session.sockets.size === 0) {
-      whiteboardStates.delete(sessionId);
-    } else if (!flushed && current === session && !deletedSessions.has(sessionId)) {
-      scheduleWhiteboardAutosave(sessionId);
-    }
-    return { left: true, empty: current?.sockets.size === 0, participant_count: current?.sockets.size || 0 };
-  }
-
-  return { left: true, empty: false, participant_count: session.sockets.size };
-};
-
-/**
- * Remove a disconnecting socket from any whiteboard rooms it joined.
- */
-export const removeSocketFromAllWhiteboards = async (socketId) => {
-  const results = [];
-  for (const [sessionId, session] of whiteboardStates.entries()) {
-    if (session.sockets.has(socketId)) {
-      const res = await leaveWhiteboardSocket(sessionId, socketId);
-      results.push({ sessionId, ...res });
+export const leaveWhiteboardSocket = async (id, socketId) => {
+  const board = boards.get(id);
+  if (!board?.sockets.delete(socketId)) return false;
+  if (board.sockets.size === 0) {
+    cancelTimer(id);
+    const saved = await flush(id);
+    // Someone may have joined, or drawn, while the save was running.
+    if (boards.get(id) === board && board.sockets.size === 0) {
+      if (saved && !board.dirtySince) boards.delete(id);
+      else schedule(id);
     }
   }
-  return results;
-};
-
-export const canSocketDraw = (sessionId, socketId) => {
-  const session = whiteboardStates.get(sessionId);
-  return !!session?.sockets.get(socketId)?.can_draw;
-};
-
-export const recordDrawAction = (sessionId, action) => {
-  const session = whiteboardStates.get(sessionId);
-  if (!session) return false;
-  session.actions.push(action);
-  if (session.actions.length > MAX_WHITEBOARD_ACTIONS) {
-    session.actions.splice(0, session.actions.length - MAX_WHITEBOARD_ACTIONS);
-  }
-  session.last_activity = new Date();
-  scheduleWhiteboardAutosave(sessionId);
   return true;
 };
 
-export const undoWhiteboardAction = (sessionId, undoneActionId) => {
-  const session = whiteboardStates.get(sessionId);
-  if (!session) return;
-  const idx = session.actions.findIndex((a) => a.id === undoneActionId);
-  if (idx !== -1) session.actions.splice(idx, 1);
-  session.last_activity = new Date();
-  scheduleWhiteboardAutosave(sessionId);
+export const canSocketDraw = (id, socketId) => {
+  const board = boards.get(id);
+  return Boolean(board && !board.loading && board.sockets.get(socketId)?.can_draw);
 };
 
-export const redoWhiteboardAction = (sessionId, action) => {
-  const session = whiteboardStates.get(sessionId);
-  if (!session) return;
-  session.actions.push(action);
-  if (session.actions.length > MAX_WHITEBOARD_ACTIONS) {
-    session.actions.splice(0, session.actions.length - MAX_WHITEBOARD_ACTIONS);
-  }
-  session.last_activity = new Date();
-  scheduleWhiteboardAutosave(sessionId);
+export const applyWhiteboardOp = (id, op) => {
+  const board = boards.get(id);
+  if (!board) return;
+  mutate(board, op);
+  schedule(id);
+  tellPeers({ kind: 'op', id, op });
 };
 
-export const clearWhiteboardActions = (sessionId) => {
-  const session = whiteboardStates.get(sessionId);
-  if (!session) return;
-  session.actions = [];
-  session.last_activity = new Date();
-  scheduleWhiteboardAutosave(sessionId);
+export const saveWhiteboardNow = async (id) => {
+  const board = boards.get(id);
+  if (!board) return null;
+  cancelTimer(id);
+  if (!(await flush(id))) schedule(id);
+  return board.actions.length;
 };
 
-export const saveWhiteboardNow = async (sessionId) => {
-  const session = whiteboardStates.get(sessionId);
-  if (!session) return null;
-  session.last_activity = new Date();
-  cancelWhiteboardAutosave(sessionId);
-  const ok = await flushWhiteboardToDb(sessionId);
-  if (!ok && whiteboardStates.get(sessionId) === session && !deletedSessions.has(sessionId)) {
-    scheduleWhiteboardAutosave(sessionId);
-  }
-  return session.actions.length;
+/** A REST save replaced the strokes in MongoDB: align live copies with it. */
+export const replaceWhiteboardActions = (id, actions) => {
+  const op = { type: 'replace', actions };
+  const board = boards.get(id);
+  if (board) mutate(board, op);
+  tellPeers({ kind: 'op', id, op });
 };
 
-/**
- * Clear in-memory state and cancel pending autosaves on REST deletion.
- */
-export const clearWhiteboardState = (sessionId) => {
-  deletedSessions.set(sessionId, Date.now());
-  cancelWhiteboardAutosave(sessionId);
-  whiteboardStates.delete(sessionId);
+const setPermission = (board, userId, canDraw) => {
+  for (const p of board.sockets.values()) if (p.user_id === userId) p.can_draw = canDraw;
+};
+export const updateWhiteboardPermission = (id, userId, canDraw) => {
+  const board = boards.get(id);
+  if (board) setPermission(board, userId, canDraw);
+  tellPeers({ kind: 'permission', id, userId, canDraw });
 };
 
-/**
- * Push a live permission change into connected sockets for a session.
- */
-export const updateWhiteboardPermission = (sessionId, userId, canDraw) => {
-  const session = whiteboardStates.get(sessionId);
-  if (!session) return;
-  for (const participant of session.sockets.values()) {
-    if (participant.user_id === userId) {
-      participant.can_draw = canDraw;
-    }
-  }
+const dropBoard = (id) => {
+  cancelTimer(id);
+  boards.delete(id);
+};
+/** Board deleted: forget it everywhere without saving. */
+export const clearWhiteboardState = (id) => {
+  dropBoard(id);
+  tellPeers({ kind: 'drop', id });
 };
 
-/**
- * Persist immediately or sync memory from a REST PUT /:session_id/actions save.
- */
-export const persistWhiteboardActions = (sessionId, actions, opts = {}) => {
-  if (opts.fromClient && Array.isArray(actions)) {
-    const session = whiteboardStates.get(sessionId);
-    if (session) {
-      session.actions = actions.slice(-MAX_WHITEBOARD_ACTIONS);
-      session.last_activity = new Date();
-    }
-    return;
-  }
-  cancelWhiteboardAutosave(sessionId);
-  return flushWhiteboardToDb(sessionId);
-};
-
-/**
- * Flush and drop inactive whiteboard sessions; prune expired deletion tombstones.
- */
 export const cleanupInactiveWhiteboards = async (maxIdleMs = 10 * 60 * 1000) => {
-  const now = Date.now();
-  const cleaned = [];
-
-  for (const [sessionId, session] of whiteboardStates.entries()) {
-    if (now - session.last_activity > maxIdleMs) {
-      cancelWhiteboardAutosave(sessionId);
-      const flushed = await flushWhiteboardToDb(sessionId);
-      const current = whiteboardStates.get(sessionId);
-      if (flushed && current === session && session.sockets.size === 0) {
-        whiteboardStates.delete(sessionId);
-        cleaned.push(sessionId);
-      }
-    }
+  for (const [id, board] of boards) {
+    if (board.sockets.size === 0 && Date.now() - board.last_activity > maxIdleMs && (await flush(id)) && board.sockets.size === 0) dropBoard(id);
   }
-
-  for (const [sessionId, deletedAt] of deletedSessions.entries()) {
-    if (now - deletedAt > DELETED_TOMBSTONE_TTL_MS) {
-      deletedSessions.delete(sessionId);
-    }
-  }
-
-  return cleaned;
 };
 
-/**
- * Cancel pending autosave timers and flush all active whiteboard states to MongoDB
- * during shutdown. Preserves active states in memory if persistence fails.
- */
 export const flushAllWhiteboards = async () => {
-  const sessionIds = Array.from(whiteboardStates.keys());
-  let flushed = 0;
-  let failed = 0;
-
-  for (const sessionId of sessionIds) {
-    cancelWhiteboardAutosave(sessionId);
-    const ok = await flushWhiteboardToDb(sessionId);
-    if (ok) {
-      flushed += 1;
-    } else {
-      failed += 1;
-    }
-  }
-
-  return { total: sessionIds.length, flushed, failed };
+  const ids = [...boards.keys()];
+  const results = await Promise.all(ids.map((id) => { cancelTimer(id); return flush(id); }));
+  const flushed = results.filter(Boolean).length;
+  return { total: ids.length, flushed, failed: ids.length - flushed };
 };
-
-// Exposed for diagnostic/testing inspection only (read-only view).
-export const _getWhiteboardStateForTest = (sessionId) => whiteboardStates.get(sessionId);
-export const _hasPendingAutosaveForTest = (sessionId) => whiteboardSaveTimers.has(sessionId);

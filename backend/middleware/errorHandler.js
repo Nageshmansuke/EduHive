@@ -1,4 +1,5 @@
 import { AppError } from '../utils/errors.js';
+import { log } from '../utils/logger.js';
 
 export const notFoundHandler = (req, res, next) => {
   next(new AppError(`Route not found: ${req.method} ${req.originalUrl}`, 404));
@@ -44,16 +45,18 @@ export const errorHandler = (err, req, res, next) => {
   }
 
   // Structured logging without req.body, tokens, cookies, or passwords.
-  console.error('Request Error:', {
+  log[status >= 500 ? 'error' : 'warn']('request failed', {
+    request_id: req.id,
     method: req.method,
-    path: req.originalUrl,
+    path: req.originalUrl.split('?')[0],
     status,
     user_id: req.user?.user_id || null,
-    message: err.message,
-    ...(!isProduction && { stack: err.stack })
+    error: err.message,
+    ...(status >= 500 && { stack: err.stack })
   });
 
-  if (status >= 500 && isProduction) {
+  // Our own AppErrors are written for users; anything else might leak internals.
+  if (status >= 500 && isProduction && !err.isOperational) {
     error = 'Internal Server Error';
     details = undefined;
   }
@@ -61,6 +64,7 @@ export const errorHandler = (err, req, res, next) => {
   return res.status(status).json({
     error,
     ...(details !== undefined && { details }),
+    ...(status >= 500 && { request_id: req.id }),
     ...(!isProduction && { stack: err.stack })
   });
 };

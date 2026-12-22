@@ -98,3 +98,6 @@ private_docs/
 
 # Runtime user uploads - never commit personal or generated files
 backend/uploads/
+
+# Local database backups made by "npm run seed" (contain user data)
+backend/backups/

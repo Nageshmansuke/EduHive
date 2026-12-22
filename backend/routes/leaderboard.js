@@ -1,6 +1,7 @@
 import express from 'express';
 import LeaderboardEntry from '../models/LeaderboardEntry.js';
 import { verifyToken, checkPermission } from '../middleware/auth.js';
+import { cached, invalidateTags } from '../utils/cache.js';
 
 const router = express.Router();
 
@@ -8,7 +9,7 @@ const router = express.Router();
 const studentOrAdmin = checkPermission('STUDENT', 'ADMIN');
 
 /** Return leaderboard rows for STUDENT accounts only (teachers never appear). */
-const studentLeaderboardEntries = async (sortField) => {
+const loadLeaderboard = async (sortField) => {
   const entries = await LeaderboardEntry.aggregate([
     { $sort: { [sortField]: -1 } },
     {
@@ -25,7 +26,7 @@ const studentLeaderboardEntries = async (sortField) => {
     },
     { $match: { '_student.0': { $exists: true } } },
     { $limit: 100 },
-    { $project: { _id: 0, _student: 0 } }
+    { $project: { _id: 0, __v: 0, _student: 0 } }
   ]);
 
   return entries.map((entry, index) => ({
@@ -33,6 +34,11 @@ const studentLeaderboardEntries = async (sortField) => {
     rank: index + 1
   }));
 };
+
+// Identical for every viewer and read far more often than it changes: recomputed
+// at most once every 10 s per instance, however many students are watching.
+const studentLeaderboardEntries = (sortField) =>
+  cached(`leaderboard:${sortField}`, { ttlMs: 10_000, tags: ['leaderboard'] }, () => loadLeaderboard(sortField));
 
 router.get('/overall', verifyToken, studentOrAdmin, async (req, res, next) => {
   try {
@@ -84,6 +90,7 @@ router.post('/refresh', verifyToken, checkPermission('ADMIN'), async (req, res, 
       await LeaderboardEntry.bulkWrite(ops);
     }
 
+    invalidateTags('leaderboard');
     req.io.emit('leaderboard_updated');
 
     return res.status(200).json({ message: 'Leaderboard refreshed successfully', entries_updated: ops.length });
@@ -92,13 +99,11 @@ router.post('/refresh', verifyToken, checkPermission('ADMIN'), async (req, res, 
   }
 });
 
-// Resets the rolling weekly/monthly counters. In production this should be
-// invoked by a scheduled job (e.g. node-cron or an external scheduler) at
-// the start of each week/month; exposed here as an ADMIN-only manual
-// trigger since no scheduler dependency exists in this codebase yet.
+// Manual reset. The regular weekly/monthly reset runs in jobs/leaderboardReset.js.
 router.post('/reset-weekly', verifyToken, checkPermission('ADMIN'), async (req, res, next) => {
   try {
     const result = await LeaderboardEntry.updateMany({}, { $set: { weekly_points: 0, weekly_rank: null } });
+    invalidateTags('leaderboard');
     req.io.emit('leaderboard_updated');
     return res.status(200).json({ message: 'Weekly leaderboard reset', modified: result.modifiedCount });
   } catch (error) {
@@ -109,6 +114,7 @@ router.post('/reset-weekly', verifyToken, checkPermission('ADMIN'), async (req, 
 router.post('/reset-monthly', verifyToken, checkPermission('ADMIN'), async (req, res, next) => {
   try {
     const result = await LeaderboardEntry.updateMany({}, { $set: { monthly_points: 0, monthly_rank: null } });
+    invalidateTags('leaderboard');
     req.io.emit('leaderboard_updated');
     return res.status(200).json({ message: 'Monthly leaderboard reset', modified: result.modifiedCount });
   } catch (error) {

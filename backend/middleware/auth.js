@@ -25,6 +25,7 @@ export const verifyToken = async (req, res, next) => {
     }
 
     req.user = result.user;
+    req.tokenHash = result.tokenHash;
     next();
   } catch (error) {
     console.error('Auth middleware error:', error.message);

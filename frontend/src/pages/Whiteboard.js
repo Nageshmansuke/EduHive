@@ -3,6 +3,7 @@ import axios from 'axios';
 import { useAuth } from '../contexts/AuthContext';
 import { useSocket } from '../contexts/SocketContext';
 import AppLayout from '../components/AppLayout';
+import SessionChatPanel from '../components/SessionChatPanel';
 import {
   PenTool,
   Eraser,
@@ -17,11 +18,17 @@ import {
   Save,
   Plus,
   Lock,
-  Unlock
+  Unlock,
+  MessageSquare
 } from 'lucide-react';
 import { toast } from 'sonner';
 
 const API_URL = process.env.REACT_APP_BACKEND_URL;
+const newActionId = () => `act_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+// The server refuses actions over 16 KB. Whole-pixel points spaced 2px apart keep
+// strokes small, and a very long stroke is sent in joined pieces.
+const MIN_POINT_DISTANCE = 2;
+const MAX_POINTS = 500;
 const COLORS = ['#111318', '#2563EB', '#DC2626', '#16A34A', '#D97706', '#9333EA'];
 
 export default function Whiteboard() {
@@ -39,6 +46,7 @@ export default function Whiteboard() {
 
   const [actions, setActions] = useState([]);
   const [redoStack, setRedoStack] = useState([]);
+  const [showChat, setShowChat] = useState(false);
 
   const canvasRef = useRef(null);
   const isDrawingRef = useRef(false);
@@ -126,9 +134,7 @@ export default function Whiteboard() {
     const onUndo = ({ undone_action_id }) => {
       setActions((prev) => prev.filter((a) => a.id !== undone_action_id));
     };
-    const onRedo = ({ action }) => {
-      setActions((prev) => [...prev, action]);
-    };
+    const onRedo = onDraw;
     const onClear = () => {
       setActions([]);
     };
@@ -137,6 +143,23 @@ export default function Whiteboard() {
         setCanDraw(!!can_draw);
         toast.info(can_draw ? 'Host granted you drawing permission' : 'Drawing permission revoked');
       }
+    };
+    const onClosed = () => {
+      if (!activeBoardRef.current) return;
+      toast.info('This whiteboard was closed by its owner');
+      setActiveBoard(null);
+      loadBoards();
+    };
+    // Someone new arrived: the owner needs them in the permissions list.
+    const onUserJoined = async ({ user_id }) => {
+      const board = activeBoardRef.current;
+      if (!board || user_id === user?.user_id) return;
+      const isOwner = board.created_by === user?.user_id || user?.role === 'ADMIN';
+      if (!isOwner || (board.participants || []).some((p) => p.user_id === user_id)) return;
+      try {
+        const res = await axios.get(`${API_URL}/api/whiteboard/${board.session_id}`, { withCredentials: true });
+        setActiveBoard((prev) => (prev?.session_id === board.session_id ? { ...prev, participants: res.data.participants } : prev));
+      } catch { /* the list refreshes when the board is reopened */ }
     };
     const onWbError = ({ message }) => {
       toast.error(message || 'Whiteboard error');
@@ -149,6 +172,8 @@ export default function Whiteboard() {
     socket.on('wb_clear', onClear);
     socket.on('permission_changed', onPermChanged);
     socket.on('wb_error', onWbError);
+    socket.on('whiteboard_closed', onClosed);
+    socket.on('wb_user_joined', onUserJoined);
 
     return () => {
       socket.off('wb_state_sync', onSync);
@@ -158,12 +183,15 @@ export default function Whiteboard() {
       socket.off('wb_clear', onClear);
       socket.off('permission_changed', onPermChanged);
       socket.off('wb_error', onWbError);
+      socket.off('whiteboard_closed', onClosed);
+      socket.off('wb_user_joined', onUserJoined);
     };
   }, [socket, user]);
 
   useEffect(() => {
     if (!socket || !activeBoard?.session_id) return;
-    socket.emit('wb_join', { session_id: activeBoard.session_id });
+    const { session_id } = activeBoard;
+    if (socket.connected) socket.emit('wb_join', { session_id });
 
     const handleReconnect = () => {
       if (activeBoardRef.current?.session_id) {
@@ -173,8 +201,9 @@ export default function Whiteboard() {
     socket.on('connect', handleReconnect);
     return () => {
       socket.off('connect', handleReconnect);
+      socket.emit('wb_leave', { session_id }); // also when navigating to another page
     };
-  }, [socket, activeBoard?.session_id]);
+  }, [socket, activeBoard?.session_id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const joinBoard = async (board) => {
     try {
@@ -212,8 +241,8 @@ export default function Whiteboard() {
     const canvas = canvasRef.current;
     const rect = canvas.getBoundingClientRect();
     return {
-      x: ((e.clientX - rect.left) / rect.width) * canvas.width,
-      y: ((e.clientY - rect.top) / rect.height) * canvas.height
+      x: Math.round(((e.clientX - rect.left) / rect.width) * canvas.width),
+      y: Math.round(((e.clientY - rect.top) / rect.height) * canvas.height)
     };
   };
 
@@ -225,7 +254,7 @@ export default function Whiteboard() {
       const text = window.prompt('Enter text to place on board:');
       if (!text) return;
       const action = {
-        id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        id: newActionId(),
         tool: 'text',
         color,
         lineWidth,
@@ -238,9 +267,10 @@ export default function Whiteboard() {
       return;
     }
 
+    e.currentTarget.setPointerCapture?.(e.pointerId); // keep the stroke if the pointer leaves the canvas
     isDrawingRef.current = true;
     currentStrokeRef.current = {
-      id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      id: newActionId(),
       tool,
       color,
       lineWidth: tool === 'eraser' ? lineWidth * 4 : lineWidth,
@@ -253,11 +283,27 @@ export default function Whiteboard() {
   const handlePointerMove = (e) => {
     if (!isDrawingRef.current || !currentStrokeRef.current) return;
     const pos = getCoords(e);
-    currentStrokeRef.current.end = pos;
+    const stroke = currentStrokeRef.current;
+    stroke.end = pos;
     if (tool === 'pen' || tool === 'eraser') {
-      currentStrokeRef.current.points.push(pos);
+      const last = stroke.points[stroke.points.length - 1];
+      if (Math.hypot(pos.x - last.x, pos.y - last.y) < MIN_POINT_DISTANCE) return;
+      stroke.points.push(pos);
+      if (stroke.points.length >= MAX_POINTS) {
+        commitStroke(stroke);
+        currentStrokeRef.current = { ...stroke, id: newActionId(), start: pos, points: [pos] };
+        return;
+      }
     }
-    redrawCanvas([...actions, currentStrokeRef.current]);
+    redrawCanvas([...actions, stroke]);
+  };
+
+  const commitStroke = (stroke) => {
+    // Shapes are defined by start/end; only freehand strokes need their points.
+    const action = stroke.tool === 'pen' || stroke.tool === 'eraser' ? stroke : { ...stroke, points: undefined };
+    setActions((prev) => [...prev, action]);
+    setRedoStack([]);
+    socket?.emit('wb_draw', { session_id: activeBoard.session_id, action });
   };
 
   const handlePointerUp = () => {
@@ -265,9 +311,7 @@ export default function Whiteboard() {
     isDrawingRef.current = false;
     const completed = currentStrokeRef.current;
     currentStrokeRef.current = null;
-    setActions((prev) => [...prev, completed]);
-    setRedoStack([]);
-    socket?.emit('wb_draw', { session_id: activeBoard.session_id, action: completed });
+    commitStroke(completed);
   };
 
   const handleUndo = () => {
@@ -379,7 +423,6 @@ export default function Whiteboard() {
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 onClick={() => {
-                  socket?.emit('wb_leave', { session_id: activeBoard.session_id });
                   setActiveBoard(null);
                   loadBoards();
                 }}
@@ -450,6 +493,9 @@ export default function Whiteboard() {
               <button onClick={handleSave} disabled={!canDraw} className="eh-btn-outline px-3 py-1.5 text-xs">
                 <Save size={14} /> Save
               </button>
+              <button onClick={() => setShowChat(!showChat)} aria-pressed={showChat} className="eh-btn-outline px-3 py-1.5 text-xs">
+                <MessageSquare size={14} /> Chat
+              </button>
               <button onClick={handleExport} className="eh-btn-primary px-3 py-1.5 text-xs">
                 <Download size={14} /> Export PNG
               </button>
@@ -457,21 +503,23 @@ export default function Whiteboard() {
           </div>
 
           <div className="grid lg:grid-cols-12 gap-4">
-            <div className={`${isBoardOwner ? 'lg:col-span-9' : 'lg:col-span-12'} eh-panel overflow-hidden bg-white`}>
+            <div className={`${isBoardOwner || showChat ? 'lg:col-span-9' : 'lg:col-span-12'} eh-panel overflow-hidden bg-white h-fit`}>
               <canvas
                 ref={canvasRef}
                 width={1200}
                 height={700}
-                onMouseDown={handlePointerDown}
-                onMouseMove={handlePointerMove}
-                onMouseUp={handlePointerUp}
-                onMouseLeave={handlePointerUp}
-                className={`w-full h-auto block ${canDraw ? 'cursor-crosshair' : 'cursor-not-allowed'}`}
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onPointerCancel={handlePointerUp}
+                className={`w-full h-auto block touch-none ${canDraw ? 'cursor-crosshair' : 'cursor-not-allowed'}`}
               />
             </div>
 
+            {(isBoardOwner || showChat) && (
+              <div className="lg:col-span-3 space-y-4">
             {isBoardOwner && (
-              <div className="lg:col-span-3 eh-panel p-4 space-y-3 h-fit">
+              <div className="eh-panel p-4 space-y-3 h-fit">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                   Drawing Permissions
                 </h3>
@@ -493,6 +541,13 @@ export default function Whiteboard() {
                     </div>
                   ))}
                 </div>
+              </div>
+            )}
+              {showChat && (
+                <div className="h-[420px]">
+                  <SessionChatPanel sessionId={activeBoard.session_id} onClose={() => setShowChat(false)} />
+                </div>
+              )}
               </div>
             )}
           </div>

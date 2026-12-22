@@ -1,13 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import AppLayout from '../components/AppLayout';
-import { CheckCircle, XCircle, Trash2, BookOpen, FileText, BarChart3 } from 'lucide-react';
+import { CheckCircle, XCircle, Trash2, BookOpen, FileText, BarChart3, FileCheck, ExternalLink } from 'lucide-react';
 import { toast } from 'sonner';
 
 const API_URL = process.env.REACT_APP_BACKEND_URL;
 
 export default function AdminApprovals() {
   const [courses, setCourses] = useState([]);
+  const [lessons, setLessons] = useState([]);
   const [notes, setNotes] = useState([]);
   const [polls, setPolls] = useState([]);
   const [tab, setTab] = useState('COURSES');
@@ -16,12 +17,14 @@ export default function AdminApprovals() {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [cRes, nRes, pRes] = await Promise.all([
+      const [cRes, lRes, nRes, pRes] = await Promise.all([
         axios.get(`${API_URL}/api/courses`, { withCredentials: true }),
+        axios.get(`${API_URL}/api/content/pending`, { withCredentials: true }),
         axios.get(`${API_URL}/api/notes?public_only=true`, { withCredentials: true }),
         axios.get(`${API_URL}/api/polls`, { withCredentials: true })
       ]);
       setCourses(cRes.data || []);
+      setLessons(lRes.data || []);
       setNotes(nRes.data || []);
       setPolls(pRes.data || []);
     } catch (err) {
@@ -42,6 +45,16 @@ export default function AdminApprovals() {
       loadAll();
     } catch (err) {
       toast.error('Failed to update course status');
+    }
+  };
+
+  const updateLessonStatus = async (contentId, status) => {
+    try {
+      await axios.patch(`${API_URL}/api/content/${contentId}/status`, { status }, { withCredentials: true });
+      toast.success(`Lesson ${status.toLowerCase()}`);
+      setLessons((prev) => prev.filter((l) => l.content_id !== contentId));
+    } catch (err) {
+      toast.error('Failed to update lesson status');
     }
   };
 
@@ -81,12 +94,13 @@ export default function AdminApprovals() {
   return (
     <AppLayout
       title="Course Approvals & Content Moderation"
-      subtitle="Review submitted courses and moderate public study notes and polls"
+      subtitle="Review submitted courses and lessons, and moderate public study notes and polls"
     >
       <div className="space-y-6">
         <div className="eh-panel p-4 flex flex-wrap gap-2">
           {[
             { id: 'COURSES', label: `Courses (${courses.length})`, icon: BookOpen },
+            { id: 'LESSONS', label: `Lessons waiting (${lessons.length})`, icon: FileCheck },
             { id: 'NOTES', label: `Public Notes (${notes.length})`, icon: FileText },
             { id: 'POLLS', label: `Polls (${polls.length})`, icon: BarChart3 }
           ].map((t) => {
@@ -142,6 +156,30 @@ export default function AdminApprovals() {
                   )}
                   <button onClick={() => deleteCourse(c.course_id)} className="p-2 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10">
                     <Trash2 size={15} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : tab === 'LESSONS' ? (
+          <div className="space-y-3">
+            {lessons.length === 0 && <div className="eh-panel p-8 text-sm text-muted-foreground">No lessons are waiting for approval.</div>}
+            {lessons.map((l) => (
+              <div key={l.content_id} className="eh-panel p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <span className="eh-badge-slate text-[10px] mr-2">{l.type}</span>
+                  <span className="font-heading font-semibold text-sm">{l.title}</span>
+                  <p className="text-xs text-muted-foreground mt-1">{l.course_title} · {l.instructor_name}</p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <a href={`${API_URL}${l.file_url}`} target="_blank" rel="noreferrer" className="eh-btn-outline px-3 py-1.5 text-xs">
+                    Open <ExternalLink size={12} />
+                  </a>
+                  <button onClick={() => updateLessonStatus(l.content_id, 'APPROVED')} className="eh-btn-primary px-3 py-1.5 text-xs">
+                    <CheckCircle size={14} /> Approve
+                  </button>
+                  <button onClick={() => updateLessonStatus(l.content_id, 'REJECTED')} className="eh-btn-outline px-3 py-1.5 text-xs">
+                    <XCircle size={14} /> Reject
                   </button>
                 </div>
               </div>

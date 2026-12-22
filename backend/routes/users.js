@@ -1,13 +1,15 @@
 import express from 'express';
 import fs from 'fs';
-import bcrypt from 'bcryptjs';
+import bcrypt from 'bcrypt';
 import User from '../models/User.js';
 import { verifyToken, checkPermission } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { passwordLimiter, uploadLimiter } from '../middleware/rateLimiters.js';
 import { updateProfileBodySchema } from '../schemas/validation.js';
 import { awardPoints } from '../utils/gamification.js';
-import { avatarUpload, getPublicFileUrl, unlinkUploadIfUnused } from '../middleware/upload.js';
+import { revokeAllSessions, userTag } from '../services/authService.js';
+import { invalidateTags } from '../utils/cache.js';
+import { avatarUpload, getPublicFileUrl, unlinkUploadIfUnused, assertFileContent, IMAGE_KINDS } from '../middleware/upload.js';
 
 const router = express.Router();
 
@@ -51,6 +53,7 @@ router.patch('/profile', verifyToken, validate({ body: updateProfileBodySchema }
     user.updated_at = new Date();
 
     await user.save();
+    invalidateTags(userTag(user.user_id));
 
     const { _id, password, ...updatedUser } = user.toObject();
     return res.status(200).json(updatedUser);
@@ -74,6 +77,7 @@ router.post('/profile/avatar', verifyToken, uploadLimiter, (req, res, next) => {
       if (!req.file) {
         return res.status(400).json({ error: 'Image file is required' });
       }
+      await assertFileContent(req.file, IMAGE_KINDS);
 
       const user = await User.findOne({ user_id: req.user.user_id });
       if (!user) {
@@ -85,6 +89,7 @@ router.post('/profile/avatar', verifyToken, uploadLimiter, (req, res, next) => {
       user.picture = getPublicFileUrl(req.file);
       user.updated_at = new Date();
       await user.save();
+      invalidateTags(userTag(user.user_id));
 
       if (oldPicture && oldPicture.startsWith('/uploads/avatars/') && oldPicture !== user.picture) {
         await unlinkUploadIfUnused(oldPicture);
@@ -102,11 +107,12 @@ router.post('/profile/avatar', verifyToken, uploadLimiter, (req, res, next) => {
 router.post('/change-password', verifyToken, passwordLimiter, async (req, res, next) => {
   try {
     const { current_password, new_password } = req.body;
-    if (!current_password || !new_password) {
+    if (typeof current_password !== 'string' || typeof new_password !== 'string' || !current_password || !new_password) {
       return res.status(400).json({ error: 'Current password and new password are required' });
     }
-    if (new_password.length < 8) {
-      return res.status(400).json({ error: 'New password must be at least 8 characters long' });
+    // bcrypt only reads the first 72 bytes, so longer passwords would be silently truncated.
+    if (new_password.length < 8 || Buffer.byteLength(new_password) > 72) {
+      return res.status(400).json({ error: 'New password must be 8 to 72 characters long' });
     }
 
     const user = await User.findOne({ user_id: req.user.user_id });
@@ -123,7 +129,10 @@ router.post('/change-password', verifyToken, passwordLimiter, async (req, res, n
     user.updated_at = new Date();
     await user.save();
 
-    return res.status(200).json({ message: 'Password updated successfully' });
+    // A stolen session must not survive a password change; the current one stays.
+    await revokeAllSessions(req.io, user.user_id, { exceptTokenHash: req.tokenHash });
+
+    return res.status(200).json({ message: 'Password updated. Other devices have been signed out.' });
   } catch (error) {
     return next(error);
   }
@@ -142,7 +151,7 @@ router.post('/:user_id/add-points', verifyToken, checkPermission('TEACHER', 'ADM
       return res.status(400).json({ error: `Points must be a whole number between 1 and ${MAX_MANUAL_AWARD}` });
     }
 
-    if (!reason || !reason.trim()) {
+    if (typeof reason !== 'string' || !reason.trim()) {
       return res.status(400).json({ error: 'A reason is required for manual point awards' });
     }
 

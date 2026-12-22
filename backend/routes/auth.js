@@ -1,10 +1,10 @@
 import express from 'express';
 import crypto from 'crypto';
-import bcrypt from 'bcryptjs';
+import bcrypt from 'bcrypt';
 import User from '../models/User.js';
-import UserSession from '../models/UserSession.js';
 import { verifyToken, generateCsrfToken, extractBearerToken } from '../middleware/auth.js';
 import { signSessionToken } from '../config/jwt.js';
+import { createSession, revokeSession } from '../services/authService.js';
 import { validate } from '../middleware/validate.js';
 import { authMutationLimiter } from '../middleware/rateLimiters.js';
 import { loginBodySchema, registerBodySchema } from '../schemas/validation.js';
@@ -14,12 +14,9 @@ const router = express.Router();
 const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const isProduction = process.env.NODE_ENV === 'production';
 
-// Self-service registration may only ever grant STUDENT or TEACHER.
-// ADMIN accounts must be created by an existing admin via
-// PATCH /api/admin/users/:user_id/role - never trust a client-supplied role
-// beyond this whitelist.
-const SELF_REGISTER_ROLES = ['STUDENT', 'TEACHER'];
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Compared against when the email is unknown, so "no such user" takes as long as
+// "wrong password" and response time does not reveal which emails exist.
+const DUMMY_HASH = bcrypt.hashSync(crypto.randomUUID(), 10);
 
 const sessionCookieOptions = (maxAge) => ({
   httpOnly: true,
@@ -47,16 +44,7 @@ const issueSession = async (user, res, status) => {
 
   const expiresAt = new Date(Date.now() + SESSION_MAX_AGE_MS);
 
-  // Opportunistically clear out this user's already-expired sessions so the
-  // collection doesn't grow unbounded across repeated logins (the TTL index
-  // will eventually reap them, but this keeps things tidy immediately).
-  await UserSession.deleteMany({ user_id: user.user_id, expires_at: { $lt: new Date() } });
-
-  await UserSession.create({
-    user_id: user.user_id,
-    session_token: token,
-    expires_at: expiresAt
-  });
+  await createSession({ token, userId: user.user_id, expiresAt });
 
   res.cookie('session_token', token, sessionCookieOptions(SESSION_MAX_AGE_MS));
   res.cookie('csrf_token', generateCsrfToken(), csrfCookieOptions(SESSION_MAX_AGE_MS));
@@ -66,6 +54,7 @@ const issueSession = async (user, res, status) => {
     user_id: user.user_id,
     email: user.email,
     name: user.name,
+    picture: user.picture,
     role: user.role,
     // Achievement points/tiers are student-only — never expose to teachers/admins.
     points: isStudent ? (user.points || 0) : null,
@@ -114,13 +103,8 @@ router.post('/login', authMutationLimiter, validate({ body: loginBodySchema }), 
 
     // Find user
     const user = await User.findOne({ email: email.toLowerCase().trim() });
-    if (!user || !user.password) {
-      return res.status(401).json({ error: 'Invalid email or password' });
-    }
-
-    // Check password
-    const passwordMatch = await bcrypt.compare(password, user.password);
-    if (!passwordMatch) {
+    const passwordMatch = await bcrypt.compare(password, user?.password || DUMMY_HASH);
+    if (!user?.password || !passwordMatch) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
@@ -171,7 +155,7 @@ router.post('/logout', verifyToken, async (req, res, next) => {
     const token = extractBearerToken(req.headers.authorization) || req.cookies?.session_token;
     
     if (token) {
-      await UserSession.deleteOne({ session_token: token });
+      await revokeSession(req.io, req.user.user_id, token);
     }
 
     res.clearCookie('session_token', sessionCookieOptions(0));
@@ -184,5 +168,3 @@ router.post('/logout', verifyToken, async (req, res, next) => {
 });
 
 export default router;
-
-

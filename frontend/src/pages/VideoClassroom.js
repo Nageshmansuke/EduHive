@@ -1,48 +1,60 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { useAuth } from '../contexts/AuthContext';
-import { useSocket } from '../contexts/SocketContext';
+import { useVideoRoom } from '../hooks/useVideoRoom';
 import AppLayout from '../components/AppLayout';
 import SessionChatPanel from '../components/SessionChatPanel';
 import {
-  Video,
-  VideoOff,
-  Mic,
-  MicOff,
-  Monitor,
-  MonitorOff,
-  PhoneOff,
-  Users,
-  Plus,
-  Copy,
-  UserX,
-  MessageSquare
+  Video, VideoOff, Mic, MicOff, Monitor, MonitorOff, PhoneOff, Users, Plus, Copy, UserX, MessageSquare
 } from 'lucide-react';
 import { toast } from 'sonner';
 
 const API_URL = process.env.REACT_APP_BACKEND_URL;
-const FALLBACK_ICE_SERVERS = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 
-const RemoteVideo = ({ stream, name }) => {
+const CONNECTION_LABEL = { new: 'Connecting', connecting: 'Connecting', disconnected: 'Reconnecting', failed: 'Could not connect' };
+
+const VideoTile = ({ stream, name, muted = false, videoOn, audioOn, sharing, state, mirrored }) => {
   const ref = useRef(null);
   useEffect(() => {
-    if (ref.current && stream) {
-      ref.current.srcObject = stream;
-    }
+    if (ref.current && ref.current.srcObject !== stream) ref.current.srcObject = stream || null;
   }, [stream]);
+  const showVideo = Boolean(stream) && (videoOn || sharing);
+  const label = CONNECTION_LABEL[state];
+
   return (
-    <div className="relative rounded-2xl overflow-hidden bg-slate-900 aspect-video border border-border">
-      <video ref={ref} autoPlay playsInline className="w-full h-full object-cover" />
-      <span className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-black/65 text-white text-xs font-medium">
-        {name || 'Participant'}
+    <div className="relative rounded-2xl overflow-hidden bg-slate-900 aspect-video border border-border" data-testid="video-tile">
+      <video
+        ref={ref} autoPlay playsInline muted={muted}
+        className={`w-full h-full ${sharing ? 'object-contain' : 'object-cover'} ${showVideo ? '' : 'invisible'} ${mirrored && !sharing ? '-scale-x-100' : ''}`}
+      />
+      {!showVideo && (
+        <div className="absolute inset-0 flex items-center justify-center">
+          <span className="w-16 h-16 rounded-full bg-slate-700 text-white text-xl font-semibold flex items-center justify-center">
+            {(name || '?').trim().charAt(0).toUpperCase()}
+          </span>
+        </div>
+      )}
+      <span className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-black/65 text-white text-xs font-medium flex items-center gap-1.5">
+        {!audioOn && <MicOff size={12} aria-label="Muted" />}
+        {name}
       </span>
+      {label && <span className="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-lg bg-black/65 text-white text-xs">{label}</span>}
     </div>
   );
 };
 
+const ControlButton = ({ on, onClick, label, OnIcon, OffIcon, activeClass = 'bg-card border-border', idleClass }) => (
+  <button
+    onClick={onClick} aria-label={label} title={label} aria-pressed={on}
+    className={`p-2.5 rounded-xl border ${on ? activeClass : idleClass}`}
+  >
+    {on ? <OnIcon size={17} /> : <OffIcon size={17} />}
+  </button>
+);
+const OFF = 'bg-destructive/10 border-destructive/30 text-destructive';
+
 export default function VideoClassroom() {
   const { user } = useAuth();
-  const { socket } = useSocket();
   const isTeacherOrAdmin = user?.role === 'TEACHER' || user?.role === 'ADMIN';
 
   const [sessions, setSessions] = useState([]);
@@ -50,228 +62,19 @@ export default function VideoClassroom() {
   const [newTitle, setNewTitle] = useState('');
   const [joinId, setJoinId] = useState('');
   const [creating, setCreating] = useState(false);
-
-  const [activeSession, setActiveSession] = useState(null);
-  const [participants, setParticipants] = useState([]);
-  const [isHost, setIsHost] = useState(false);
-  const [audioOn, setAudioOn] = useState(true);
-  const [videoOn, setVideoOn] = useState(true);
-  const [screenSharing, setScreenSharing] = useState(false);
   const [showChat, setShowChat] = useState(true);
-
-  const [remoteStreams, setRemoteStreams] = useState({});
-  const localVideoRef = useRef(null);
-  const localStreamRef = useRef(null);
-  const screenStreamRef = useRef(null);
-  const peersRef = useRef({});
-  const activeSessionRef = useRef(null);
-  const iceServersRef = useRef(FALLBACK_ICE_SERVERS);
-
-  const loadIceServers = useCallback(async () => {
-    try {
-      const res = await axios.get(`${API_URL}/api/live-sessions/ice-servers`, { withCredentials: true });
-      if (Array.isArray(res.data?.iceServers) && res.data.iceServers.length > 0) {
-        iceServersRef.current = { iceServers: res.data.iceServers };
-      }
-    } catch (err) {
-      console.warn('Using fallback STUN configuration:', err?.message || 'request failed');
-    }
-  }, []);
 
   const loadSessions = useCallback(async () => {
     try {
       const res = await axios.get(`${API_URL}/api/live-sessions`, { withCredentials: true });
       setSessions(res.data || []);
     } catch (err) {
-      console.error('Failed to load sessions:', err);
+      toast.error('Failed to load live sessions');
     }
   }, []);
+  useEffect(() => { loadSessions(); }, [loadSessions]);
 
-  useEffect(() => {
-    loadSessions();
-    loadIceServers();
-  }, [loadSessions, loadIceServers]);
-
-  const cleanupMediaAndPeers = useCallback(() => {
-    Object.values(peersRef.current).forEach((pc) => pc.close());
-    peersRef.current = {};
-    setRemoteStreams({});
-    if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach((t) => t.stop());
-      localStreamRef.current = null;
-    }
-    if (screenStreamRef.current) {
-      screenStreamRef.current.getTracks().forEach((t) => t.stop());
-      screenStreamRef.current = null;
-    }
-    setScreenSharing(false);
-  }, []);
-
-  const createPeerConnection = useCallback((targetSocketId, targetName, sessionId, initiator) => {
-    if (peersRef.current[targetSocketId]) return peersRef.current[targetSocketId];
-    const pc = new RTCPeerConnection(iceServersRef.current);
-    peersRef.current[targetSocketId] = pc;
-
-    if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach((track) => {
-        pc.addTrack(track, localStreamRef.current);
-      });
-    }
-
-    pc.onicecandidate = (event) => {
-      if (event.candidate && socket) {
-        socket.emit('send_ice_candidate', {
-          session_id: sessionId,
-          target_socket_id: targetSocketId,
-          candidate: event.candidate
-        });
-      }
-    };
-
-    pc.ontrack = (event) => {
-      setRemoteStreams((prev) => ({
-        ...prev,
-        [targetSocketId]: { stream: event.streams[0], name: targetName }
-      }));
-    };
-
-    if (initiator && socket) {
-      pc.createOffer()
-        .then((offer) => pc.setLocalDescription(offer).then(() => offer))
-        .then((offer) => {
-          socket.emit('send_offer', { session_id: sessionId, target_socket_id: targetSocketId, offer });
-        })
-        .catch((err) => console.error('Offer error:', err));
-    }
-
-    return pc;
-  }, [socket]);
-
-  useEffect(() => {
-    if (!socket) return;
-
-    const onSessionJoined = ({ session_id, participants: list, is_host }) => {
-      setParticipants(list || []);
-      setIsHost(!!is_host);
-      (list || []).forEach((p) => {
-        if (p.socket_id !== socket.id) {
-          createPeerConnection(p.socket_id, p.user_name, session_id, true);
-        }
-      });
-    };
-
-    const onParticipantJoined = ({ socket_id, user_name, participants: list }) => {
-      setParticipants(list || []);
-      if (socket_id !== socket.id && activeSessionRef.current) {
-        createPeerConnection(socket_id, user_name, activeSessionRef.current.session_id, false);
-      }
-    };
-
-    const onParticipantLeft = ({ socket_id, participants: list }) => {
-      setParticipants(list || []);
-      if (peersRef.current[socket_id]) {
-        peersRef.current[socket_id].close();
-        delete peersRef.current[socket_id];
-      }
-      setRemoteStreams((prev) => {
-        const next = { ...prev };
-        delete next[socket_id];
-        return next;
-      });
-    };
-
-    const onReceiveOffer = async ({ from_socket_id, offer }) => {
-      const sid = activeSessionRef.current?.session_id;
-      if (!sid) return;
-      const pc = createPeerConnection(from_socket_id, 'Participant', sid, false);
-      await pc.setRemoteDescription(new RTCSessionDescription(offer));
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-      socket.emit('send_answer', { session_id: sid, target_socket_id: from_socket_id, answer });
-    };
-
-    const onReceiveAnswer = async ({ from_socket_id, answer }) => {
-      const pc = peersRef.current[from_socket_id];
-      if (pc) await pc.setRemoteDescription(new RTCSessionDescription(answer));
-    };
-
-    const onReceiveIce = async ({ from_socket_id, candidate }) => {
-      const pc = peersRef.current[from_socket_id];
-      if (pc && candidate) {
-        await pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
-      }
-    };
-
-    const onJoinRejected = ({ reason }) => {
-      toast.error(reason || 'Unable to join session');
-      cleanupMediaAndPeers();
-      activeSessionRef.current = null;
-      setActiveSession(null);
-    };
-
-    const onMeetingEnded = ({ message }) => {
-      toast.info(message || 'Session ended by host');
-      cleanupMediaAndPeers();
-      activeSessionRef.current = null;
-      setActiveSession(null);
-      loadSessions();
-    };
-
-    const onForcedLeave = ({ reason }) => {
-      toast.error(reason === 'removed_by_host' ? 'You were removed from the session' : 'Disconnected');
-      cleanupMediaAndPeers();
-      activeSessionRef.current = null;
-      setActiveSession(null);
-    };
-
-    socket.on('session_joined', onSessionJoined);
-    socket.on('participant_joined', onParticipantJoined);
-    socket.on('participant_left', onParticipantLeft);
-    socket.on('receive_offer', onReceiveOffer);
-    socket.on('receive_answer', onReceiveAnswer);
-    socket.on('receive_ice_candidate', onReceiveIce);
-    socket.on('join_rejected', onJoinRejected);
-    socket.on('meeting_ended', onMeetingEnded);
-    socket.on('forced_leave', onForcedLeave);
-
-    return () => {
-      socket.off('session_joined', onSessionJoined);
-      socket.off('participant_joined', onParticipantJoined);
-      socket.off('participant_left', onParticipantLeft);
-      socket.off('receive_offer', onReceiveOffer);
-      socket.off('receive_answer', onReceiveAnswer);
-      socket.off('receive_ice_candidate', onReceiveIce);
-      socket.off('join_rejected', onJoinRejected);
-      socket.off('meeting_ended', onMeetingEnded);
-      socket.off('forced_leave', onForcedLeave);
-    };
-  }, [socket, createPeerConnection, cleanupMediaAndPeers, loadSessions]);
-
-  const startLocalMedia = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
-      localStreamRef.current = stream;
-      if (localVideoRef.current) localVideoRef.current.srcObject = stream;
-      setAudioOn(true);
-      setVideoOn(true);
-    } catch {
-      toast.warning('Camera/mic unavailable. Joining in listen-only mode.');
-    }
-  };
-
-  const joinRoom = async (sessionObj) => {
-    if (!socket) {
-      toast.error('Real-time connection not ready');
-      return;
-    }
-    await startLocalMedia();
-    activeSessionRef.current = sessionObj;
-    setActiveSession(sessionObj);
-    socket.emit('join_video_session', {
-      session_id: sessionObj.session_id,
-      room_type: sessionObj.room_type
-    });
-  };
+  const room = useVideoRoom({ onClosed: loadSessions });
 
   const handleCreateSession = async (e) => {
     e.preventDefault();
@@ -279,14 +82,9 @@ export default function VideoClassroom() {
     setCreating(true);
     try {
       const roomType = isTeacherOrAdmin && roomTab === 'CLASSROOM' ? 'CLASSROOM' : 'STUDY_ROOM';
-      const res = await axios.post(
-        `${API_URL}/api/live-sessions`,
-        { title: newTitle.trim(), room_type: roomType },
-        { withCredentials: true }
-      );
+      const res = await axios.post(`${API_URL}/api/live-sessions`, { title: newTitle.trim(), room_type: roomType }, { withCredentials: true });
       setNewTitle('');
-      await loadSessions();
-      await joinRoom(res.data);
+      await room.join(res.data);
     } catch (err) {
       toast.error(err.response?.data?.error || 'Failed to create session');
     } finally {
@@ -296,115 +94,44 @@ export default function VideoClassroom() {
 
   const handleJoinById = async (e) => {
     e.preventDefault();
-    if (!joinId.trim()) return;
-    const found = sessions.find((s) => s.session_id === joinId.trim());
-    await joinRoom(found || { session_id: joinId.trim(), title: `Session ${joinId.trim()}`, room_type: 'STUDY_ROOM' });
-  };
-
-  const leaveRoom = () => {
-    socket?.emit('leave_video_session');
-    cleanupMediaAndPeers();
-    activeSessionRef.current = null;
-    setActiveSession(null);
-    loadSessions();
-  };
-
-  const endRoomForAll = () => {
-    if (!activeSession) return;
-    socket?.emit('end_video_session', { session_id: activeSession.session_id });
-  };
-
-  const toggleAudio = () => {
-    const next = !audioOn;
-    localStreamRef.current?.getAudioTracks().forEach((t) => { t.enabled = next; });
-    setAudioOn(next);
-    socket?.emit('toggle_audio', { is_audio_on: next });
-  };
-
-  const toggleVideo = () => {
-    const next = !videoOn;
-    localStreamRef.current?.getVideoTracks().forEach((t) => { t.enabled = next; });
-    setVideoOn(next);
-    socket?.emit('toggle_video', { is_video_on: next });
-  };
-
-  const toggleScreenShare = async () => {
-    if (!screenSharing) {
-      try {
-        const scr = await navigator.mediaDevices.getDisplayMedia({ video: true });
-        screenStreamRef.current = scr;
-        const screenTrack = scr.getVideoTracks()[0];
-        Object.values(peersRef.current).forEach((pc) => {
-          const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-          if (sender) sender.replaceTrack(screenTrack);
-        });
-        if (localVideoRef.current) localVideoRef.current.srcObject = scr;
-        screenTrack.onended = () => stopScreenShare();
-        setScreenSharing(true);
-        socket?.emit('toggle_screen_share', { is_sharing_screen: true });
-      } catch {
-        toast.error('Screen sharing cancelled or unsupported');
-      }
-    } else {
-      stopScreenShare();
-    }
-  };
-
-  const stopScreenShare = () => {
-    screenStreamRef.current?.getTracks().forEach((t) => t.stop());
-    screenStreamRef.current = null;
-    const camTrack = localStreamRef.current?.getVideoTracks()[0];
-    if (camTrack) {
-      Object.values(peersRef.current).forEach((pc) => {
-        const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-        if (sender) sender.replaceTrack(camTrack);
-      });
-      if (localVideoRef.current) localVideoRef.current.srcObject = localStreamRef.current;
-    }
-    setScreenSharing(false);
-    socket?.emit('toggle_screen_share', { is_sharing_screen: false });
+    const id = joinId.trim();
+    if (!id) return;
+    await room.join(sessions.find((s) => s.session_id === id) || { session_id: id, title: 'Live Session' });
   };
 
   const filteredSessions = sessions.filter((s) => s.room_type === roomTab);
 
-  if (activeSession) {
+  if (room.session) {
+    const isHost = room.hostUserId === user?.user_id;
+    const others = room.participants.filter((p) => p.socket_id !== room.selfSocketId);
     return (
-      <AppLayout
-        title={activeSession.title || 'Live Session'}
-        subtitle={`Session ID: ${activeSession.session_id} · ${activeSession.room_type === 'CLASSROOM' ? 'Official Classroom' : 'Student Study Room'}`}
-      >
+      <AppLayout title={room.session.title || 'Live Session'} subtitle={`Session ID: ${room.session.session_id}`}>
         <div className="space-y-4">
           <div className="eh-panel p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <span className="eh-badge-emerald">Live</span>
               <button
                 onClick={() => {
-                  navigator.clipboard.writeText(activeSession.session_id);
+                  navigator.clipboard.writeText(room.session.session_id);
                   toast.success('Session ID copied');
                 }}
                 className="eh-btn-outline px-3 py-1.5 text-xs"
               >
-                <Copy size={13} /> Copy ID: {activeSession.session_id}
+                <Copy size={13} /> Copy session ID
               </button>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <button onClick={toggleAudio} className={`p-2.5 rounded-xl border ${audioOn ? 'bg-card border-border' : 'bg-destructive/10 border-destructive/30 text-destructive'}`}>
-                {audioOn ? <Mic size={17} /> : <MicOff size={17} />}
-              </button>
-              <button onClick={toggleVideo} className={`p-2.5 rounded-xl border ${videoOn ? 'bg-card border-border' : 'bg-destructive/10 border-destructive/30 text-destructive'}`}>
-                {videoOn ? <Video size={17} /> : <VideoOff size={17} />}
-              </button>
-              <button onClick={toggleScreenShare} className={`p-2.5 rounded-xl border ${screenSharing ? 'bg-primary text-primary-foreground border-primary' : 'bg-card border-border'}`}>
-                {screenSharing ? <MonitorOff size={17} /> : <Monitor size={17} />}
-              </button>
-              <button onClick={() => setShowChat(!showChat)} className="eh-btn-outline px-3 py-2 text-xs">
+              <ControlButton on={room.audioOn} onClick={room.toggleAudio} label={room.audioOn ? 'Mute microphone' : 'Unmute microphone'} OnIcon={Mic} OffIcon={MicOff} idleClass={OFF} />
+              <ControlButton on={room.videoOn} onClick={room.toggleVideo} label={room.videoOn ? 'Turn camera off' : 'Turn camera on'} OnIcon={Video} OffIcon={VideoOff} idleClass={OFF} />
+              <ControlButton on={Boolean(room.screenStream)} onClick={room.toggleScreenShare} label={room.screenStream ? 'Stop sharing' : 'Share screen'} OnIcon={MonitorOff} OffIcon={Monitor} activeClass="bg-primary text-primary-foreground border-primary" idleClass="bg-card border-border" />
+              <button onClick={() => setShowChat(!showChat)} className="eh-btn-outline px-3 py-2 text-xs" aria-pressed={showChat}>
                 <MessageSquare size={15} /> Chat
               </button>
-              <button onClick={leaveRoom} className="eh-btn-outline px-3.5 py-2 text-xs">
+              <button onClick={room.leave} className="eh-btn-outline px-3.5 py-2 text-xs">
                 <PhoneOff size={15} /> Leave
               </button>
               {isHost && (
-                <button onClick={endRoomForAll} className="px-3.5 py-2 rounded-xl bg-destructive text-destructive-foreground text-xs font-semibold">
+                <button onClick={room.endForAll} className="px-3.5 py-2 rounded-xl bg-destructive text-destructive-foreground text-xs font-semibold">
                   End for All
                 </button>
               )}
@@ -414,31 +141,32 @@ export default function VideoClassroom() {
           <div className="grid lg:grid-cols-12 gap-6">
             <div className={`${showChat ? 'lg:col-span-8' : 'lg:col-span-12'} space-y-4`}>
               <div className="grid sm:grid-cols-2 gap-4">
-                <div className="relative rounded-2xl overflow-hidden bg-slate-900 aspect-video border border-border">
-                  <video ref={localVideoRef} autoPlay muted playsInline className="w-full h-full object-cover" />
-                  <span className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-black/65 text-white text-xs font-medium">
-                    {user?.name} (You)
-                  </span>
-                </div>
-                {Object.entries(remoteStreams).map(([sid, obj]) => (
-                  <RemoteVideo key={sid} stream={obj.stream} name={obj.name} />
+                <VideoTile
+                  stream={room.screenStream || room.localStream} name={`${user?.name} (You)`} muted mirrored
+                  videoOn={room.videoOn} audioOn={room.audioOn} sharing={Boolean(room.screenStream)}
+                />
+                {others.map((p) => (
+                  <VideoTile
+                    key={p.socket_id} name={p.user_name} stream={room.remotes[p.socket_id]?.stream} state={room.remotes[p.socket_id]?.state || 'connecting'}
+                    videoOn={p.is_video_on} audioOn={p.is_audio_on} sharing={p.is_sharing_screen}
+                  />
                 ))}
               </div>
 
               <div className="eh-panel p-4">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-3 flex items-center gap-2">
-                  <Users size={14} /> Participants ({participants.length})
+                  <Users size={14} /> Participants ({room.participants.length})
                 </h3>
                 <div className="flex flex-wrap gap-2">
-                  {participants.map((p) => (
+                  {room.participants.map((p) => (
                     <div key={p.socket_id} className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-muted text-xs font-medium">
                       <span>{p.user_name}</span>
-                      {p.is_host && <span className="text-primary font-semibold">(Host)</span>}
-                      {isHost && p.socket_id !== socket?.id && (
+                      {p.user_id === room.hostUserId && <span className="text-primary font-semibold">(Host)</span>}
+                      {isHost && p.socket_id !== room.selfSocketId && (
                         <button
-                          onClick={() => socket?.emit('remove_participant', { session_id: activeSession.session_id, target_socket_id: p.socket_id })}
+                          onClick={() => room.removeParticipant(p.socket_id)}
                           className="text-muted-foreground hover:text-destructive"
-                          title="Remove participant"
+                          aria-label={`Remove ${p.user_name}`} title="Remove participant"
                         >
                           <UserX size={13} />
                         </button>
@@ -451,7 +179,7 @@ export default function VideoClassroom() {
 
             {showChat && (
               <div className="lg:col-span-4 h-[520px]">
-                <SessionChatPanel sessionId={activeSession.session_id} />
+                <SessionChatPanel sessionId={room.session.session_id} onClose={() => setShowChat(false)} />
               </div>
             )}
           </div>
@@ -529,12 +257,12 @@ export default function VideoClassroom() {
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="eh-badge-emerald">{s.status}</span>
-                    <span className="text-[11px] text-muted-foreground">{s.session_id}</span>
+                    <span className="text-[11px] text-muted-foreground truncate">{s.session_id}</span>
                   </div>
                   <h3 className="font-heading font-bold text-base">{s.title}</h3>
                   <p className="text-xs text-muted-foreground">Host: {s.host_name} ({s.host_role})</p>
                 </div>
-                <button onClick={() => joinRoom(s)} className="eh-btn-primary w-full py-2 text-xs">
+                <button onClick={() => room.join(s)} className="eh-btn-primary w-full py-2 text-xs">
                   Join Session
                 </button>
               </div>

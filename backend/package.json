@@ -1,18 +1,23 @@
 {
-  "name": "eduvi-backend",
+  "name": "eduhive-backend",
   "version": "1.0.0",
   "type": "module",
-  "description": "Eduvi Educational Platform - Node.js Backend",
+  "description": "EduHive collaborative learning platform - Node.js backend",
   "main": "app.js",
   "scripts": {
     "start": "node app.js",
     "dev": "node --watch app.js",
-    "seed": "node scripts/seedDemoData.js"
+    "explain": "node scripts/explain-queries.js",
+    "seed": "node scripts/seedDemoData.js",
+    "test": "node --test --test-concurrency=1 --test-force-exit tests/*.test.js",
+    "seed:restore": "node scripts/seedDemoData.js --restore"
   },
   "dependencies": {
-    "@google/generative-ai": "^0.3.1",
-    "axios": "^1.15.0",
-    "bcryptjs": "^2.4.3",
+    "@google/generative-ai": "^0.24.1",
+    "@prometheus-io/client": "^0.16.1",
+    "@socket.io/redis-adapter": "^8.3.0",
+    "bcrypt": "^6.0.0",
+    "compression": "^1.8.2",
     "cookie": "^0.7.2",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
@@ -20,12 +25,23 @@
     "express": "^4.21.2",
     "express-rate-limit": "^7.5.0",
     "helmet": "^8.0.0",
+    "ioredis": "^5.11.1",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.9.5",
-    "multer": "^1.4.5-lts.1",
-    "pdf-parse": "^1.1.1",
+    "mongoose": "^9.13.6",
+    "multer": "^2.5.0",
+    "rate-limit-redis": "^4.3.1",
     "socket.io": "^4.8.1",
+    "unpdf": "^3.1.0",
     "uuid": "^13.0.0",
     "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.4"
+  },
+  "overrides": {
+    "qs": "^6.16.1"
+  },
+  "engines": {
+    "node": ">=20.19"
   }
 }

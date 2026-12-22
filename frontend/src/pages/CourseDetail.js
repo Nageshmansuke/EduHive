@@ -112,7 +112,7 @@ export default function CourseDetail() {
         withCredentials: true,
         headers: { 'Content-Type': 'multipart/form-data' }
       });
-      toast.success('Learning material uploaded');
+      toast.success(user?.role === 'ADMIN' ? 'Learning material uploaded' : 'Material uploaded. Students will see it after an admin approves it.');
       setTitle('');
       setDescription('');
       setFile(null);

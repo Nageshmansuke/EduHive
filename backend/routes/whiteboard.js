@@ -2,14 +2,16 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import WhiteboardSession from '../models/WhiteboardSession.js';
-import Course from '../models/Course.js';
-import Enrollment from '../models/Enrollment.js';
 import { verifyToken } from '../middleware/auth.js';
-import { canAccessCourseScope } from '../services/accessService.js';
+import { validate } from '../middleware/validate.js';
+import { createWhiteboardBodySchema } from '../schemas/validation.js';
+import { canAccessCourseScope, courseScopeFilter } from '../services/accessService.js';
+import { roomTag } from '../services/chatService.js';
+import { invalidateTags } from '../utils/cache.js';
 import { snapshotsDir, unlinkUploadIfUnused } from '../middleware/upload.js';
 import {
   updateWhiteboardPermission,
-  persistWhiteboardActions,
+  replaceWhiteboardActions,
   clearWhiteboardState
 } from '../services/whiteboardState.js';
 
@@ -28,33 +30,9 @@ const canEditBoard = (session, user) => {
 
 router.get('/', verifyToken, async (req, res, next) => {
   try {
-    let query = {};
-    if (req.user.role === 'STUDENT') {
-      const enrollments = await Enrollment.find({ user_id: req.user.user_id }, { course_id: 1 });
-      const courseIds = enrollments.map((e) => e.course_id);
-      query = {
-        $or: [
-          { course_id: null },
-          { course_id: { $exists: false } },
-          { created_by: req.user.user_id },
-          { course_id: { $in: courseIds } }
-        ]
-      };
-    } else if (req.user.role === 'TEACHER') {
-      const courses = await Course.find({ instructor_id: req.user.user_id }, { course_id: 1 });
-      const courseIds = courses.map((c) => c.course_id);
-      query = {
-        $or: [
-          { course_id: null },
-          { course_id: { $exists: false } },
-          { created_by: req.user.user_id },
-          { course_id: { $in: courseIds } }
-        ]
-      };
-    }
-
+    const query = await courseScopeFilter(req.user, 'created_by');
     // Omit heavy actions arrays from lobby listing.
-    const sessions = await WhiteboardSession.find(query, { _id: 0, actions: 0 }).sort({ created_at: -1 }).limit(100);
+    const sessions = await WhiteboardSession.find(query, { _id: 0, __v: 0, actions: 0 }).sort({ created_at: -1 }).limit(100).lean();
     return res.status(200).json(sessions);
   } catch (error) {
     return next(error);
@@ -78,11 +56,14 @@ router.get('/:session_id', verifyToken, async (req, res, next) => {
 
 // Any authenticated user (teacher or student) may create a whiteboard.
 // Creator becomes the owner/host with draw authority.
-router.post('/', verifyToken, async (req, res, next) => {
+router.post('/', verifyToken, validate({ body: createWhiteboardBodySchema }), async (req, res, next) => {
   try {
     const { name, course_id } = req.body;
+    if (course_id && !(await canAccessCourseScope(course_id, null, req.user))) {
+      return res.status(403).json({ error: 'Not authorized to open a whiteboard for this course' });
+    }
     const session = new WhiteboardSession({
-      name: name || 'Untitled Whiteboard',
+      name,
       created_by: req.user.user_id,
       creator_name: req.user.name,
       course_id: course_id || null,
@@ -105,8 +86,8 @@ router.post('/', verifyToken, async (req, res, next) => {
 router.put('/:session_id/actions', verifyToken, async (req, res, next) => {
   try {
     const { actions } = req.body;
-    if (!Array.isArray(actions)) {
-      return res.status(400).json({ error: 'actions must be an array' });
+    if (!Array.isArray(actions) || !actions.every((a) => a && typeof a === 'object' && typeof a.id === 'string')) {
+      return res.status(400).json({ error: 'actions must be an array of whiteboard actions' });
     }
     if (actions.length > MAX_ACTIONS_PAYLOAD) {
       return res.status(413).json({ error: 'Too many actions to save' });
@@ -124,7 +105,7 @@ router.put('/:session_id/actions', verifyToken, async (req, res, next) => {
     await session.save();
 
     // Keep live in-memory state aligned if the room is active.
-    persistWhiteboardActions(session.session_id, actions, { fromClient: true });
+    replaceWhiteboardActions(session.session_id, actions);
 
     return res.status(200).json({
       message: 'Whiteboard saved',
@@ -176,7 +157,7 @@ const MAX_SNAPSHOT_BYTES = 10 * 1024 * 1024; // 10MB decoded
 router.post('/:session_id/snapshot', verifyToken, async (req, res, next) => {
   try {
     const { image_data } = req.body;
-    if (!image_data || !/^data:image\/png;base64,/.test(image_data)) {
+    if (typeof image_data !== 'string' || !/^data:image\/png;base64,/.test(image_data)) {
       return res.status(400).json({ error: 'image_data must be a base64-encoded PNG data URL' });
     }
 
@@ -194,10 +175,15 @@ router.post('/:session_id/snapshot', verifyToken, async (req, res, next) => {
       return res.status(413).json({ error: 'Snapshot is too large' });
     }
 
+    const png = Buffer.from(base64Data, 'base64');
+    if (png.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') {
+      return res.status(400).json({ error: 'image_data is not a PNG image' });
+    }
+
     const filename = `snapshot_${session.session_id}_${Date.now()}.png`;
     const filePath = path.join(snapshotsDir, filename);
 
-    await fs.promises.writeFile(filePath, base64Data, 'base64');
+    await fs.promises.writeFile(filePath, png);
 
     const oldSnapshotUrl = session.snapshot_url;
     session.snapshot_url = `/uploads/snapshots/${filename}`;
@@ -225,6 +211,7 @@ router.patch('/:session_id/close', verifyToken, async (req, res, next) => {
 
     session.is_active = false;
     await session.save();
+    invalidateTags(roomTag(session.session_id));
 
     req.io.to(`wb_${session.session_id}`).emit('whiteboard_closed');
 
@@ -248,6 +235,7 @@ router.delete('/:session_id', verifyToken, async (req, res, next) => {
     const snapshotUrl = session.snapshot_url;
     clearWhiteboardState(req.params.session_id);
     await WhiteboardSession.deleteOne({ session_id: req.params.session_id });
+    invalidateTags(roomTag(session.session_id));
     if (snapshotUrl) {
       await unlinkUploadIfUnused(snapshotUrl);
     }

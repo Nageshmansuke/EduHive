@@ -1,77 +1,69 @@
 import Course from '../models/Course.js';
 import Enrollment from '../models/Enrollment.js';
 import NoteCollaboration from '../models/NoteCollaboration.js';
+import { cached } from '../utils/cache.js';
+
+const TTL_MS = 60_000;
+
+/** Set of course ids a student is enrolled in (cached; invalidated on enroll and course delete). */
+export const getEnrolledCourseIds = async (userId) =>
+  cached(`enrolled:${userId}`, { ttlMs: TTL_MS, tags: [`enrolled:${userId}`, 'courses'] }, async () => {
+    const rows = await Enrollment.find({ user_id: userId }, { _id: 0, course_id: 1 }).lean();
+    return new Set(rows.map((r) => r.course_id));
+  });
+
+/** Set of course ids a teacher owns. */
+export const getOwnedCourseIds = async (userId) =>
+  cached(`owned:${userId}`, { ttlMs: TTL_MS, tags: ['courses'] }, async () => {
+    const rows = await Course.find({ instructor_id: userId }, { _id: 0, course_id: 1 }).lean();
+    return new Set(rows.map((r) => r.course_id));
+  });
+
+/** Course ids visible to this user, or null for "no restriction" (admins). */
+export const getCourseScope = async (user) => {
+  if (user.role === 'ADMIN') return null;
+  return user.role === 'TEACHER' ? getOwnedCourseIds(user.user_id) : getEnrolledCourseIds(user.user_id);
+};
+
+/** Mongo filter for course-scoped collections: unscoped items, own items, or items in my courses. */
+export const courseScopeFilter = async (user, ownerField) => {
+  const scope = await getCourseScope(user);
+  if (scope === null) return {};
+  return { $or: [{ course_id: null }, { [ownerField]: user.user_id }, { course_id: { $in: [...scope] } }] };
+};
 
 /**
- * Check whether `user` may access a course-scoped resource (whiteboard,
- * session chat, live session). Unscoped resources (`!courseId`) are open
- * to any authenticated user; ADMIN and the resource owner always have access.
+ * May `user` access something attached to `courseId` (whiteboard, chat, live session)?
+ * No course = any signed-in user. ADMIN and the resource owner always may.
  */
 export const canAccessCourseScope = async (courseId, ownerId, user) => {
   if (!user) return false;
   if (user.role === 'ADMIN' || ownerId === user.user_id) return true;
   if (!courseId) return true;
-
-  if (user.role === 'STUDENT') {
-    const enrollment = await Enrollment.findOne(
-      { course_id: courseId, user_id: user.user_id },
-      { _id: 1 }
-    );
-    return !!enrollment;
-  }
-
-  if (user.role === 'TEACHER') {
-    const course = await Course.findOne(
-      { course_id: courseId },
-      { _id: 0, course_id: 1, instructor_id: 1, status: 1 }
-    );
-    return !!course && course.instructor_id === user.user_id;
-  }
-
-  return false;
+  const scope = await getCourseScope(user);
+  return scope === null || scope.has(courseId);
 };
 
-/**
- * Check whether `user` may view/vote/join a poll.
- * Teachers must never access student-only polls.
- */
+/** Polls: teachers must never reach student-only polls. */
 export const canAccessPoll = async (poll, user) => {
   if (!poll || !user) return false;
   if (user.role === 'ADMIN') return true;
   if (user.role === 'TEACHER' && poll.poll_type !== 'TEACHER') return false;
-  if (!poll.course_id) return true;
-
-  if (user.role === 'STUDENT') {
-    const enrollment = await Enrollment.findOne(
-      { course_id: poll.course_id, user_id: user.user_id },
-      { _id: 1 }
-    );
-    return !!enrollment;
-  }
-
-  if (user.role === 'TEACHER') {
-    const course = await Course.findOne(
-      { course_id: poll.course_id },
-      { _id: 0, course_id: 1, instructor_id: 1, status: 1 }
-    );
-    return !!course && (course.instructor_id === user.user_id || poll.created_by === user.user_id);
-  }
-
-  return false;
+  return canAccessCourseScope(poll.course_id, poll.created_by, user);
 };
 
-/**
- * Check whether `user` may view a study note or its protected file/attachments:
- * public notes, note owner, ADMIN, or an explicit NoteCollaboration recipient.
- */
+/** Public notes, the owner, ADMIN, or anyone the note was shared with. */
 export const canViewNote = async (note, user) => {
   if (!note || !user) return false;
-  if (note.is_public || note.user_id === user.user_id || user.role === 'ADMIN') {
-    return true;
-  }
-  const collab = await NoteCollaboration.findOne(
-    { note_id: note.note_id, shared_with: user.user_id },
-    { _id: 1 }
-  );
-  return !!collab;
+  if (note.is_public || note.user_id === user.user_id || user.role === 'ADMIN') return true;
+  return Boolean(await NoteCollaboration.exists({ note_id: note.note_id, shared_with: user.user_id }));
+};
+
+/** The owner, ADMIN, or a collaborator with EDIT permission. */
+export const canEditNote = async (note, user) => {
+  if (!note || !user) return false;
+  if (note.user_id === user.user_id || user.role === 'ADMIN') return true;
+  return Boolean(await NoteCollaboration.exists({
+    note_id: note.note_id, shared_with: user.user_id, permission_level: 'EDIT'
+  }));
 };

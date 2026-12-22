@@ -5,18 +5,18 @@ import NoteCollaboration from '../models/NoteCollaboration.js';
 import FileAttachment from '../models/FileAttachment.js';
 import User from '../models/User.js';
 import { verifyToken } from '../middleware/auth.js';
-import { uploadLimiter } from '../middleware/rateLimiters.js';
+import { uploadLimiter, shareLimiter } from '../middleware/rateLimiters.js';
 import { validate } from '../middleware/validate.js';
-import { paginationQuerySchema, createNoteBodySchema } from '../schemas/validation.js';
-import { upload, getPublicFileUrl, unlinkUploadIfUnused } from '../middleware/upload.js';
+import { noteListQuerySchema, createNoteBodySchema, updateNoteBodySchema, shareNoteBodySchema } from '../schemas/validation.js';
+import { upload, getPublicFileUrl, unlinkUploadIfUnused, assertFileContent, DOCUMENT_KINDS, MATERIAL_KINDS } from '../middleware/upload.js';
 import { trackNoteCreated } from '../utils/gamification.js';
 import { deleteNoteCascade } from '../utils/cascadeDelete.js';
 import { parsePagination, applyPaginationHeaders, slicePaginatedDocs } from '../utils/pagination.js';
-import { canViewNote } from '../services/accessService.js';
+import { canViewNote, canEditNote } from '../services/accessService.js';
 
 const router = express.Router();
 
-router.get('/', verifyToken, validate({ query: paginationQuerySchema }), async (req, res, next) => {
+router.get('/', verifyToken, validate({ query: noteListQuerySchema }), async (req, res, next) => {
   try {
     const { course_id, user_id, public_only } = req.query;
     const query = {};
@@ -42,10 +42,11 @@ router.get('/', verifyToken, validate({ query: paginationQuerySchema }), async (
     }
 
     const { page, limit, skip } = parsePagination(req.query);
-    const docs = await StudyNote.find(query, { _id: 0, file_path: 0 })
+    const docs = await StudyNote.find(query, { _id: 0, __v: 0, file_path: 0 })
       .sort({ updated_at: -1 })
       .skip(skip)
-      .limit(limit + 1);
+      .limit(limit + 1)
+      .lean();
     const { items: notes, hasMore } = slicePaginatedDocs(docs, limit);
     applyPaginationHeaders(res, { page, limit, hasMore });
     return res.status(200).json(notes);
@@ -62,16 +63,16 @@ router.get('/shared/with-me', verifyToken, async (req, res, next) => {
   try {
     const collaborations = await NoteCollaboration.find(
       { shared_with: req.user.user_id },
-      { _id: 0 }
-    ).sort({ created_at: -1 }).limit(100);
+      { _id: 0, __v: 0 }
+    ).sort({ created_at: -1 }).limit(100).lean();
 
     const noteIds = collaborations.map(c => c.note_id);
-    const notes = await StudyNote.find({ note_id: { $in: noteIds } }, { _id: 0, file_path: 0 });
+    const notes = await StudyNote.find({ note_id: { $in: noteIds } }, { _id: 0, __v: 0, file_path: 0 }).lean();
+    const byId = new Map(notes.map((n) => [n.note_id, n]));
 
-    const result = collaborations.map(collab => {
-      const note = notes.find(n => n.note_id === collab.note_id);
-      return { ...collab, note };
-    }).filter(item => item.note);
+    const result = collaborations
+      .map((collab) => ({ ...collab, note: byId.get(collab.note_id) }))
+      .filter((item) => item.note);
 
     return res.status(200).json(result);
   } catch (error) {
@@ -108,7 +109,7 @@ router.post('/', verifyToken, validate({ body: createNoteBodySchema }), async (r
       file_type: 'TEXT'
     });
     await note.save();
-    await trackNoteCreated(req.user.user_id);
+    await trackNoteCreated(req.user);
 
     const { _id, file_path, ...saved } = note.toObject();
     return res.status(201).json(saved);
@@ -124,10 +125,11 @@ router.post('/upload', verifyToken, uploadLimiter, upload.single('file'), async 
       if (req.file) fs.unlink(req.file.path, () => {});
       return res.status(400).json({ error: 'Title and file are required' });
     }
+    await assertFileContent(req.file, DOCUMENT_KINDS);
 
     let fileType = 'TEXT';
-    if (req.file.mimetype === 'application/pdf') fileType = 'PDF';
-    else if (req.file.mimetype === 'text/markdown') fileType = 'MARKDOWN';
+    if (req.file.kind === 'pdf') fileType = 'PDF';
+    else if (req.file.kind === 'md') fileType = 'MARKDOWN';
 
     const note = new StudyNote({
       user_id: req.user.user_id,
@@ -140,7 +142,7 @@ router.post('/upload', verifyToken, uploadLimiter, upload.single('file'), async 
       file_type: fileType
     });
     await note.save();
-    await trackNoteCreated(req.user.user_id);
+    await trackNoteCreated(req.user);
 
     const { _id, file_path, ...saved } = note.toObject();
     return res.status(201).json(saved);
@@ -150,23 +152,38 @@ router.post('/upload', verifyToken, uploadLimiter, upload.single('file'), async 
   }
 });
 
-router.patch('/:note_id', verifyToken, async (req, res, next) => {
+router.patch('/:note_id', verifyToken, validate({ body: updateNoteBodySchema }), async (req, res, next) => {
   try {
-    const note = await StudyNote.findOne({ note_id: req.params.note_id });
+    const { note_id } = req.params;
+    const note = await StudyNote.findOne({ note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1 }).lean();
     if (!note) return res.status(404).json({ error: 'Note not found' });
-    if (note.user_id !== req.user.user_id && req.user.role !== 'ADMIN') {
-      return res.status(403).json({ error: 'Not authorized' });
+    if (!(await canEditNote(note, req.user))) return res.status(403).json({ error: 'Not authorized' });
+
+    const { title, content, tags, is_public, expected_version } = req.body;
+    const changes = { updated_at: new Date() };
+    if (title !== undefined) changes.title = title;
+    if (content !== undefined) changes.content = content;
+    if (tags !== undefined) changes.tags = tags;
+    if (is_public !== undefined) {
+      // A collaborator may edit the text, but only the owner decides who sees it.
+      if (is_public !== note.is_public && note.user_id !== req.user.user_id && req.user.role !== 'ADMIN') {
+        return res.status(403).json({ error: 'Only the owner can change who can see this note' });
+      }
+      changes.is_public = is_public;
     }
 
-    const { title, content, tags, is_public } = req.body;
-    if (title) note.title = title;
-    if (content !== undefined) note.content = content;
-    if (tags) note.tags = tags;
-    if (is_public !== undefined) note.is_public = is_public;
-    note.updated_at = new Date();
-    await note.save();
-
-    const { _id, ...updated } = note.toObject();
+    // Optimistic concurrency: the version check is part of the atomic update, so
+    // of two people saving over the same copy, the second is told, not overwritten.
+    const filter = { note_id };
+    if (expected_version !== undefined) filter.version = expected_version;
+    const updated = await StudyNote.findOneAndUpdate(filter, { $set: changes, $inc: { version: 1 } }, {
+      returnDocument: 'after', projection: { _id: 0, __v: 0, file_path: 0 }
+    }).lean();
+    if (!updated) {
+      const current = await StudyNote.findOne({ note_id }, { _id: 0, __v: 0, file_path: 0 }).lean();
+      if (!current) return res.status(404).json({ error: 'Note not found' });
+      return res.status(409).json({ error: 'This note was changed by someone else since you opened it.', current });
+    }
     return res.status(200).json(updated);
   } catch (error) {
     return next(error);
@@ -189,50 +206,24 @@ router.delete('/:note_id', verifyToken, async (req, res, next) => {
 
 // ===== COLLABORATION ENDPOINTS =====
 
-router.post('/:note_id/share', verifyToken, async (req, res, next) => {
+router.post('/:note_id/share', verifyToken, shareLimiter, validate({ body: shareNoteBodySchema }), async (req, res, next) => {
   try {
-    const { shared_with, shared_with_name, permission_level } = req.body;
-    const note = await StudyNote.findOne({ note_id: req.params.note_id });
-    
+    const { email, shared_with, permission_level } = req.body;
+    const { note_id } = req.params;
+    const note = await StudyNote.findOne({ note_id }, { _id: 0, user_id: 1 }).lean();
     if (!note) return res.status(404).json({ error: 'Note not found' });
-    if (note.user_id !== req.user.user_id && req.user.role !== 'ADMIN') {
-      return res.status(403).json({ error: 'Not authorized' });
-    }
-    if (!shared_with || !shared_with_name) {
-      return res.status(400).json({ error: 'Shared user ID and name required' });
-    }
-    if (shared_with === req.user.user_id) {
-      return res.status(400).json({ error: 'Cannot share a note with yourself' });
-    }
+    if (note.user_id !== req.user.user_id && req.user.role !== 'ADMIN') return res.status(403).json({ error: 'Not authorized' });
 
-    const targetUser = await User.findOne({ user_id: shared_with }, { _id: 0, user_id: 1 });
-    if (!targetUser) {
-      return res.status(404).json({ error: 'User not found' });
-    }
+    const target = await User.findOne(email ? { email } : { user_id: shared_with }, { _id: 0, user_id: 1, name: 1 }).lean();
+    if (!target) return res.status(404).json({ error: 'No EduHive account found for that person' });
+    if (target.user_id === note.user_id) return res.status(400).json({ error: 'Cannot share a note with its owner' });
 
-    const existing = await NoteCollaboration.findOne({
-      note_id: req.params.note_id,
-      shared_with: shared_with
-    });
-
-    if (existing) {
-      existing.permission_level = permission_level || 'VIEW';
-      existing.updated_at = new Date();
-      await existing.save();
-      const { _id, ...updatedCollab } = existing.toObject();
-      return res.status(200).json(updatedCollab);
-    }
-
-    const collab = new NoteCollaboration({
-      note_id: req.params.note_id,
-      owner_id: req.user.user_id,
-      shared_with,
-      shared_with_name,
-      permission_level: permission_level || 'VIEW'
-    });
-    await collab.save();
-    const { _id, ...savedCollab } = collab.toObject();
-    return res.status(201).json(savedCollab);
+    const collab = await NoteCollaboration.findOneAndUpdate(
+      { note_id, shared_with: target.user_id },
+      { $set: { permission_level, shared_with_name: target.name, updated_at: new Date() }, $setOnInsert: { owner_id: note.user_id } },
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true, projection: { _id: 0, __v: 0 } }
+    ).lean();
+    return res.status(200).json(collab);
   } catch (error) {
     return next(error);
   }
@@ -305,6 +296,7 @@ router.post('/:note_id/attachments/upload', verifyToken, uploadLimiter, upload.s
     }
 
     if (!req.file) return res.status(400).json({ error: 'File is required' });
+    await assertFileContent(req.file, MATERIAL_KINDS);
 
     const attachment = new FileAttachment({
       note_id: req.params.note_id,
@@ -312,7 +304,7 @@ router.post('/:note_id/attachments/upload', verifyToken, uploadLimiter, upload.s
       file_name: req.file.originalname,
       file_url: getPublicFileUrl(req.file),
       file_size: req.file.size,
-      file_type: req.file.filename.split('.').pop(),
+      file_type: req.file.kind,
       mime_type: req.file.mimetype,
       description: description || ''
     });

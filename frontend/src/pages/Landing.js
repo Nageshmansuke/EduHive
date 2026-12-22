@@ -64,6 +64,14 @@ const FEATURES = [
   }
 ];
 
+// Only for showing the project with the demo data. Never set this for a live site.
+const DEMO_LOGIN = process.env.REACT_APP_DEMO_LOGIN === 'true';
+const DEMO_ACCOUNTS = [
+  { role: 'Student', email: 'liam.patel@eduhive.dev' },
+  { role: 'Teacher', email: 'ava.chen@eduhive.dev' },
+  { role: 'Admin', email: 'priya.admin@eduhive.dev' }
+];
+
 export default function Landing() {
   const { isAuthenticated, handleLogin, handleRegister } = useAuth();
   const navigate = useNavigate();
@@ -73,7 +81,6 @@ export default function Landing() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState('STUDENT');
   const [submitting, setSubmitting] = useState(false);
   const [authError, setAuthError] = useState('');
 
@@ -97,7 +104,7 @@ export default function Landing() {
       if (authMode === 'login') {
         await handleLogin(email, password);
       } else {
-        await handleRegister(email, password, name, role);
+        await handleRegister(email, password, name);
       }
     } catch (err) {
       setAuthError(err.message || 'Authentication failed');
@@ -372,6 +379,30 @@ export default function Landing() {
               </div>
             )}
 
+            {authMode === 'login' && (
+              <p className="text-xs text-muted-foreground">
+                Students, teachers and admins all sign in here. Your account decides which workspace opens.
+              </p>
+            )}
+
+            {authMode === 'login' && DEMO_LOGIN && (
+              <div>
+                <p className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">Fill in a demo account</p>
+                <div className="grid grid-cols-3 gap-2">
+                  {DEMO_ACCOUNTS.map((a) => (
+                    <button
+                      key={a.role}
+                      type="button"
+                      onClick={() => { setEmail(a.email); setPassword('Demo@12345'); setAuthError(''); }}
+                      className="eh-btn-outline py-2 text-xs"
+                    >
+                      {a.role}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {authMode === 'register' && (
               <>
                 <div>
@@ -387,27 +418,9 @@ export default function Landing() {
                     className="eh-input"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
-                    I am joining as
-                  </label>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    {['STUDENT', 'TEACHER'].map((r) => (
-                      <button
-                        key={r}
-                        type="button"
-                        onClick={() => setRole(r)}
-                        className={`py-2.5 px-3 rounded-xl text-sm font-semibold border transition-colors ${
-                          role === r
-                            ? 'bg-foreground text-background border-foreground'
-                            : 'bg-background text-foreground border-border hover:bg-muted'
-                        }`}
-                      >
-                        {r === 'STUDENT' ? 'Student' : 'Teacher'}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                <p className="text-xs text-muted-foreground">
+                  New accounts start as students. If you teach, ask an EduHive admin to change your role after you sign up.
+                </p>
               </>
             )}
 

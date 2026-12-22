@@ -2,12 +2,28 @@ import express from 'express';
 import fs from 'fs';
 import Content from '../models/Content.js';
 import Course from '../models/Course.js';
-import Enrollment from '../models/Enrollment.js';
+import { getEnrolledCourseIds } from '../services/accessService.js';
 import { verifyToken, checkPermission } from '../middleware/auth.js';
 import { uploadLimiter } from '../middleware/rateLimiters.js';
-import { upload, getPublicFileUrl, isPathInsideUploads, unlinkUploadIfUnused } from '../middleware/upload.js';
+import { upload, getPublicFileUrl, isPathInsideUploads, unlinkUploadIfUnused, assertFileContent } from '../middleware/upload.js';
 
 const router = express.Router();
+
+// Lessons waiting for approval, oldest first. Must stay above '/:course_id'.
+router.get('/pending', verifyToken, checkPermission('ADMIN'), async (req, res, next) => {
+  try {
+    const items = await Content.find({ status: 'PENDING' }, { _id: 0, __v: 0, file_path: 0 }).sort({ created_at: 1 }).limit(100).lean();
+    const courses = await Course.find(
+      { course_id: { $in: items.map((i) => i.course_id) } }, { _id: 0, course_id: 1, title: 1, instructor_name: 1 }
+    ).lean();
+    const byId = new Map(courses.map((c) => [c.course_id, c]));
+    return res.status(200).json(items.map((i) => ({
+      ...i, course_title: byId.get(i.course_id)?.title || 'Unknown course', instructor_name: byId.get(i.course_id)?.instructor_name || ''
+    })));
+  } catch (error) {
+    return next(error);
+  }
+});
 
 router.get('/:course_id', verifyToken, async (req, res, next) => {
   try {
@@ -27,11 +43,8 @@ router.get('/:course_id', verifyToken, async (req, res, next) => {
       }
 
       if (req.user.role === 'STUDENT') {
-        const enrollment = await Enrollment.findOne({
-          course_id: course.course_id,
-          user_id: req.user.user_id
-        }, { _id: 1 });
-        if (!enrollment) {
+        const enrolled = await getEnrolledCourseIds(req.user.user_id);
+        if (!enrolled.has(course.course_id)) {
           return res.status(403).json({ error: 'Enroll in this course to access its content' });
         }
       }
@@ -39,7 +52,7 @@ router.get('/:course_id', verifyToken, async (req, res, next) => {
       query.status = 'APPROVED';
     }
 
-    const contents = await Content.find(query, { _id: 0, file_path: 0 }).sort({ order: 1, created_at: 1 });
+    const contents = await Content.find(query, { _id: 0, file_path: 0 }).sort({ order: 1, created_at: 1 }).lean();
     return res.status(200).json(contents);
   } catch (error) {
     return next(error);
@@ -50,7 +63,7 @@ router.post('/', verifyToken, checkPermission('TEACHER', 'ADMIN'), uploadLimiter
   try {
     const { course_id, title, description, type, order } = req.body;
 
-    if (!course_id || !title || !type || !req.file) {
+    if (!course_id || !title || typeof type !== 'string' || !req.file) {
       if (req.file) fs.unlink(req.file.path, () => {});
       return res.status(400).json({ error: 'Missing required fields or file' });
     }
@@ -72,6 +85,8 @@ router.post('/', verifyToken, checkPermission('TEACHER', 'ADMIN'), uploadLimiter
       fs.unlink(req.file.path, () => {});
       return res.status(400).json({ error: 'Type must be one of VIDEO, PDF, MARKDOWN' });
     }
+    // The file itself must match the declared type, not just its name.
+    await assertFileContent(req.file, { VIDEO: ['mp4', 'webm'], PDF: ['pdf'], MARKDOWN: ['md', 'txt'] }[type.toUpperCase()]);
 
     const content = new Content({
       course_id,
@@ -139,7 +154,7 @@ router.patch('/:content_id/status', verifyToken, checkPermission('ADMIN'), async
     content.status = status;
     await content.save();
 
-    const { _id, ...updatedContent } = content.toObject();
+    const { _id, file_path, ...updatedContent } = content.toObject();
     return res.status(200).json(updatedContent);
   } catch (error) {
     return next(error);

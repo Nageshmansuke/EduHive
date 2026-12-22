@@ -1,60 +1,71 @@
-import React from 'react';
-import { BrowserRouter, Routes, Route, useLocation } from 'react-router-dom';
+import React, { Suspense, lazy } from 'react';
+import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { ThemeProvider } from 'next-themes';
 import { AuthProvider } from './contexts/AuthContext';
 import { SocketProvider } from './contexts/SocketContext';
 import ProtectedRoute from './components/ProtectedRoute';
-import Landing from './pages/Landing';
-import Dashboard from './pages/Dashboard';
-import Courses from './pages/Courses';
-import CourseDetail from './pages/CourseDetail';
-import Leaderboard from './pages/Leaderboard';
-import Polls from './pages/Polls';
-import VideoClassroom from './pages/VideoClassroom';
-import AIAssistant from './pages/AIAssistant';
-import TeacherCourses from './pages/TeacherCourses';
-import AdminApprovals from './pages/AdminApprovals';
-import Whiteboard from './pages/Whiteboard';
-import StudyNotes from './pages/StudyNotes';
-import ProgressTracking from './pages/ProgressTracking';
-import AdminUsers from './pages/AdminUsers';
-import AdminAnalytics from './pages/AdminAnalytics';
-import SummaryPanel from './pages/SummaryPanel';
-import About from './pages/About';
-import Profile from './pages/Profile';
 import RoleGuard from './components/RoleGuard';
+import { LoadingState } from './components/PageState';
+import { Toaster } from './components/ui/sonner';
+import Landing from './pages/Landing';
 import './App.css';
+
+// Each page is its own bundle, downloaded on first visit, so the landing page
+// does not make every visitor fetch the charting and classroom code.
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const Courses = lazy(() => import('./pages/Courses'));
+const CourseDetail = lazy(() => import('./pages/CourseDetail'));
+const Leaderboard = lazy(() => import('./pages/Leaderboard'));
+const Polls = lazy(() => import('./pages/Polls'));
+const VideoClassroom = lazy(() => import('./pages/VideoClassroom'));
+const AIAssistant = lazy(() => import('./pages/AIAssistant'));
+const TeacherCourses = lazy(() => import('./pages/TeacherCourses'));
+const AdminApprovals = lazy(() => import('./pages/AdminApprovals'));
+const Whiteboard = lazy(() => import('./pages/Whiteboard'));
+const StudyNotes = lazy(() => import('./pages/StudyNotes'));
+const ProgressTracking = lazy(() => import('./pages/ProgressTracking'));
+const AdminUsers = lazy(() => import('./pages/AdminUsers'));
+const AdminAnalytics = lazy(() => import('./pages/AdminAnalytics'));
+const SummaryPanel = lazy(() => import('./pages/SummaryPanel'));
+const About = lazy(() => import('./pages/About'));
+const Profile = lazy(() => import('./pages/Profile'));
 
 // REMINDER: DO NOT HARDCODE THE URL, OR ADD ANY FALLBACKS OR REDIRECT URLS, THIS BREAKS THE AUTH
 
-function AppRouter() {
-  const location = useLocation();
+const page = (element, roles) => (
+  <ProtectedRoute>
+    {roles ? <RoleGuard allowedRoles={roles}>{element}</RoleGuard> : element}
+  </ProtectedRoute>
+);
 
+function AppRouter() {
   return (
-    <Routes>
-      <Route path="/" element={<Landing />} />
-      <Route path="/about" element={<About />} />
-      <Route path="/dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
-      <Route path="/courses" element={<ProtectedRoute><Courses /></ProtectedRoute>} />
-      <Route path="/courses/:course_id" element={<ProtectedRoute><CourseDetail /></ProtectedRoute>} />
-      <Route path="/leaderboard" element={<ProtectedRoute><RoleGuard allowedRoles={['STUDENT', 'ADMIN']}><Leaderboard /></RoleGuard></ProtectedRoute>} />
-      <Route path="/polls" element={<ProtectedRoute><RoleGuard allowedRoles={['STUDENT', 'TEACHER', 'ADMIN']}><Polls /></RoleGuard></ProtectedRoute>} />
-      <Route path="/video-classroom" element={<ProtectedRoute><VideoClassroom /></ProtectedRoute>} />
-      <Route path="/ai-assistant" element={<ProtectedRoute><AIAssistant /></ProtectedRoute>} />
-      <Route path="/teacher/courses" element={<ProtectedRoute><RoleGuard allowedRoles={['TEACHER', 'ADMIN']}><TeacherCourses /></RoleGuard></ProtectedRoute>} />
-      <Route path="/admin/approvals" element={<ProtectedRoute><RoleGuard allowedRoles={['ADMIN']}><AdminApprovals /></RoleGuard></ProtectedRoute>} />
-      <Route path="/whiteboard" element={<ProtectedRoute><Whiteboard /></ProtectedRoute>} />
-      <Route path="/notes" element={<ProtectedRoute><StudyNotes /></ProtectedRoute>} />
-      <Route path="/progress" element={<ProtectedRoute><RoleGuard allowedRoles={['STUDENT']}><ProgressTracking /></RoleGuard></ProtectedRoute>} />
-      <Route path="/summary" element={<ProtectedRoute><SummaryPanel /></ProtectedRoute>} />
-      <Route path="/profile" element={<ProtectedRoute><Profile /></ProtectedRoute>} />
-      <Route path="/admin/users" element={<ProtectedRoute><RoleGuard allowedRoles={['ADMIN']}><AdminUsers /></RoleGuard></ProtectedRoute>} />
-      <Route path="/admin/analytics" element={<ProtectedRoute><RoleGuard allowedRoles={['ADMIN']}><AdminAnalytics /></RoleGuard></ProtectedRoute>} />
-      <Route path="*" element={<Landing />} />
-    </Routes>
+    <Suspense fallback={<LoadingState className="min-h-screen" />}>
+      <Routes>
+        <Route path="/" element={<Landing />} />
+        <Route path="/about" element={<About />} />
+        <Route path="/dashboard" element={page(<Dashboard />)} />
+        <Route path="/courses" element={page(<Courses />)} />
+        <Route path="/courses/:course_id" element={page(<CourseDetail />)} />
+        <Route path="/leaderboard" element={page(<Leaderboard />, ['STUDENT', 'ADMIN'])} />
+        <Route path="/polls" element={page(<Polls />)} />
+        <Route path="/video-classroom" element={page(<VideoClassroom />)} />
+        <Route path="/ai-assistant" element={page(<AIAssistant />)} />
+        <Route path="/teacher/courses" element={page(<TeacherCourses />, ['TEACHER', 'ADMIN'])} />
+        <Route path="/admin/approvals" element={page(<AdminApprovals />, ['ADMIN'])} />
+        <Route path="/whiteboard" element={page(<Whiteboard />)} />
+        <Route path="/notes" element={page(<StudyNotes />)} />
+        <Route path="/progress" element={page(<ProgressTracking />, ['STUDENT'])} />
+        <Route path="/summary" element={page(<SummaryPanel />)} />
+        <Route path="/profile" element={page(<Profile />)} />
+        <Route path="/admin/users" element={page(<AdminUsers />, ['ADMIN'])} />
+        <Route path="/admin/analytics" element={page(<AdminAnalytics />, ['ADMIN'])} />
+        <Route path="*" element={<Landing />} />
+      </Routes>
+    </Suspense>
   );
 }
- 
+
 function App() {
   return (
     <ThemeProvider attribute="class" defaultTheme="light" enableSystem storageKey="eduhive-theme">
@@ -62,6 +73,7 @@ function App() {
         <AuthProvider>
           <SocketProvider>
             <AppRouter />
+            <Toaster position="bottom-right" />
           </SocketProvider>
         </AuthProvider>
       </BrowserRouter>

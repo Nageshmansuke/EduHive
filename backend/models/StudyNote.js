@@ -25,6 +25,8 @@ const studyNoteSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  // Incremented on every edit; used to detect two people editing the same copy.
+  version: { type: Number, default: 1 },
   file_path: String,
   file_url: String,
   file_type: {
@@ -43,6 +45,7 @@ const studyNoteSchema = new mongoose.Schema({
 });
 
 studyNoteSchema.index({ user_id: 1, updated_at: -1 });
+studyNoteSchema.index({ user_id: 1, created_at: -1 });
 studyNoteSchema.index({ is_public: 1, updated_at: -1 });
 studyNoteSchema.index({ course_id: 1, updated_at: -1 });
 

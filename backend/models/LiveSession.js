@@ -37,6 +37,9 @@ const liveSessionSchema = new mongoose.Schema({
     default: 'ACTIVE'
   },
   scheduled_for: Date,
+  // First time the host or a teacher entered. Kept here, not only in room state,
+  // so students can get back in after a server restart.
+  started_at: Date,
   attendees: [{
     user_id: String,
     name: String,
@@ -51,6 +54,7 @@ const liveSessionSchema = new mongoose.Schema({
 });
 
 liveSessionSchema.index({ status: 1, created_at: -1 });
+liveSessionSchema.index({ course_id: 1, status: 1, created_at: -1 });
 liveSessionSchema.index({ room_type: 1, status: 1, created_at: -1 });
 
 const LiveSession = mongoose.model('LiveSession', liveSessionSchema);

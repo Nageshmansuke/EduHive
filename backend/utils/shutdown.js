@@ -5,6 +5,8 @@ export const createGracefulShutdown = ({
   io,
   mongoose,
   flushWhiteboards = flushAllWhiteboards,
+  onStart = () => {},
+  onEnd = async () => {},
   timeoutMs = 10000,
   exit = (code) => process.exit(code)
 }) => {
@@ -25,6 +27,7 @@ export const createGracefulShutdown = ({
       forceExitTimer.unref();
 
       try {
+        onStart();
         if (io) {
           await new Promise((resolve) => {
             io.close(() => resolve());
@@ -58,6 +61,7 @@ export const createGracefulShutdown = ({
           console.log('✓ MongoDB connection closed');
         }
 
+        await onEnd();
         clearTimeout(forceExitTimer);
         console.log('✓ Graceful shutdown complete');
         exit(0);

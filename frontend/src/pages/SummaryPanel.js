@@ -182,7 +182,7 @@ export default function SummaryPanel() {
             {inputType === 'pdf' ? (
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
-                  Educational PDF (max 25MB)
+                  Educational PDF (max 15MB)
                 </label>
                 <div className="border-2 border-dashed border-border rounded-xl p-6 text-center space-y-2">
                   <Upload size={22} className="mx-auto text-muted-foreground" />

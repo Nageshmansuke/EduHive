@@ -9,6 +9,11 @@ import StudyGroup from '../models/StudyGroup.js';
 import UserProgress from '../models/UserProgress.js';
 import LeaderboardEntry from '../models/LeaderboardEntry.js';
 import UserSession from '../models/UserSession.js';
+import Enrollment from '../models/Enrollment.js';
+import ChatMessage from '../models/ChatMessage.js';
+import SavedSummary from '../models/SavedSummary.js';
+import AiUsage from '../models/AiUsage.js';
+import { invalidateTags } from './cache.js';
 import WhiteboardSession from '../models/WhiteboardSession.js';
 import { clearWhiteboardState } from '../services/whiteboardState.js';
 import { isPathInsideUploads, unlinkUploadIfUnused } from '../middleware/upload.js';
@@ -41,7 +46,9 @@ export const deleteCourseCascade = async (course_id) => {
   const orphanedContent = await Content.find({ course_id }, { file_url: 1, file_path: 1 });
   await Content.deleteMany({ course_id });
   await cleanupContentFiles(orphanedContent);
+  await Enrollment.deleteMany({ course_id });
   await Course.deleteOne({ course_id });
+  invalidateTags('courses', 'course-list');
   return { removed_content: orphanedContent.length };
 };
 
@@ -69,7 +76,7 @@ export const deleteNoteCascade = async (note_id) => {
 /**
  * Full cleanup for a deleted user account (admin-initiated). Historical
  * activity records that other users depend on for context (poll votes,
- * session chat messages, AI chat history) are intentionally left in place
+ * session chat messages) are intentionally left in place
  * with the user_id as-is - deleting them would corrupt other users' view of
  * shared history (e.g. a poll's vote counts, a session's chat transcript).
  * What we do clean up is:
@@ -89,6 +96,7 @@ export const deleteUserCascade = async (user_id) => {
     const orphanedContent = await Content.find({ course_id: { $in: courseIds } }, { file_url: 1, file_path: 1 });
     await Content.deleteMany({ course_id: { $in: courseIds } });
     await cleanupContentFiles(orphanedContent);
+    await Enrollment.deleteMany({ course_id: { $in: courseIds } });
     await Course.deleteMany({ course_id: { $in: courseIds } });
   }
 
@@ -125,6 +133,12 @@ export const deleteUserCascade = async (user_id) => {
     { 'members.user_id': user_id },
     { $pull: { members: { user_id } } }
   );
+
+  // Their seats in other people's courses, and their private AI data.
+  const seats = await Enrollment.find({ user_id }, { _id: 0, course_id: 1 }).lean();
+  await Enrollment.deleteMany({ user_id });
+  await Course.updateMany({ course_id: { $in: seats.map((s) => s.course_id) } }, { $inc: { enrolled_students: -1 } });
+  await Promise.all([ChatMessage.deleteMany({ user_id }), SavedSummary.deleteMany({ user_id }), AiUsage.deleteMany({ user_id })]);
 
   await UserProgress.deleteOne({ user_id });
   await LeaderboardEntry.deleteOne({ user_id });

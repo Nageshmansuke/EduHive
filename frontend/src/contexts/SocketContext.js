@@ -1,68 +1,61 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import io from 'socket.io-client';
+import { toast } from 'sonner';
 import { useAuth } from './AuthContext';
 import { getAuthToken } from '../lib/authToken';
 
 const SocketContext = createContext();
-
 const API_URL = process.env.REACT_APP_BACKEND_URL;
 
 export const useSocket = () => {
   const context = useContext(SocketContext);
-  if (!context) {
-    throw new Error('useSocket must be used within SocketProvider');
-  }
+  if (!context) throw new Error('useSocket must be used within SocketProvider');
   return context;
 };
 
+/**
+ * One socket per signed-in tab, shared by every feature.
+ *
+ * Socket.IO reconnects by itself but gets a NEW id and is in no rooms afterwards,
+ * so each feature re-joins its own rooms on the "connect" event.
+ */
 export const SocketProvider = ({ children }) => {
-  const { isAuthenticated, loading } = useAuth();
+  const { isAuthenticated, loading, checkAuth } = useAuth();
   const [socket, setSocket] = useState(null);
   const [connected, setConnected] = useState(false);
 
   useEffect(() => {
-    // The server now requires a valid session cookie to establish a socket
-    // connection (see backend/middleware/socketAuth.js). Connecting before
-    // we know the user is authenticated just produces an endless loop of
-    // failed handshakes/reconnect attempts on public pages like Landing.
-    if (loading || !isAuthenticated) {
-      setSocket(null);
-      setConnected(false);
-      return undefined;
-    }
+    if (loading || !isAuthenticated) return undefined;
 
-    const token = getAuthToken();
-    const newSocket = io(API_URL, {
+    const s = io(API_URL, {
       transports: ['websocket', 'polling'],
       withCredentials: true,
-      ...(token ? { auth: { token } } : {})
+      // A function, so every reconnect sends the current token.
+      auth: (cb) => cb({ token: getAuthToken() || undefined }),
+      reconnectionDelay: 500,
+      reconnectionDelayMax: 10000,
+      randomizationFactor: 0.5 // spreads clients out after a server restart
     });
 
-    newSocket.on('connect', () => {
-      console.log('Socket connected:', newSocket.id);
-      setConnected(true);
-    });
-
-    newSocket.on('disconnect', () => {
-      console.log('Socket disconnected');
+    s.on('connect', () => setConnected(true));
+    s.on('disconnect', (reason) => {
       setConnected(false);
+      // The server closed it on purpose (signed out elsewhere, blocked, password changed).
+      if (reason === 'io server disconnect') checkAuth();
     });
-
-    newSocket.on('connect_error', (error) => {
-      console.error('Socket connection error:', error.message);
+    s.on('connect_error', (error) => {
+      if (/session|authentication|suspended/i.test(error.message)) checkAuth();
     });
+    s.on('account_blocked', ({ message }) => toast.error(message || 'Your account has been suspended.'));
 
-    setSocket(newSocket);
-
+    setSocket(s);
     return () => {
-      newSocket.close();
+      s.close();
+      setSocket(null);
+      setConnected(false);
     };
-  }, [isAuthenticated, loading]);
+  }, [isAuthenticated, loading, checkAuth]);
 
-  const value = {
-    socket,
-    connected
-  };
-
+  const value = useMemo(() => ({ socket, connected }), [socket, connected]);
   return <SocketContext.Provider value={value}>{children}</SocketContext.Provider>;
 };
