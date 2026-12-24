@@ -17,7 +17,7 @@ import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { globalLimiter } from './middleware/rateLimiters.js';
 import { verifyToken, verifyCsrf } from './middleware/auth.js';
 import { registerSockets } from './sockets/index.js';
-import { uploadsDir, serveProtectedUpload, setUploadHeaders } from './middleware/upload.js';
+import { uploadsDir, fileLinkOrLogin, serveProtectedUpload, setUploadHeaders } from './middleware/upload.js';
 import { createGracefulShutdown } from './utils/shutdown.js';
 import { startLeaderboardResetJob } from './jobs/leaderboardReset.js';
 import { log } from './utils/logger.js';
@@ -34,6 +34,7 @@ import sessionChatRoutes from './routes/sessionChat.js';
 import notesRoutes from './routes/notes.js';
 import adminRoutes from './routes/admin.js';
 import progressRoutes from './routes/progress.js';
+import fileRoutes from './routes/files.js';
 import studyGroupRoutes from './routes/studyGroups.js';
 import liveSessionRoutes from './routes/liveSessions.js';
 
@@ -146,8 +147,8 @@ app.get('/api/metrics', metricsHandler);
 
 const defaultJsonParser = express.json({ limit: process.env.BODY_LIMIT || '2mb' });
 const whiteboardJsonParser = express.json({ limit: process.env.WHITEBOARD_BODY_LIMIT || '15mb' });
-const defaultUrlParser = express.urlencoded({ extended: true, limit: process.env.BODY_LIMIT || '2mb' });
-const whiteboardUrlParser = express.urlencoded({ extended: true, limit: process.env.WHITEBOARD_BODY_LIMIT || '15mb' });
+// No urlencoded parser: only JSON is accepted, so a plain HTML form on another
+// website cannot send a request that this API understands.
 
 app.use(cookieParser());
 app.use(globalLimiter);
@@ -156,11 +157,11 @@ app.use((req, res, next) =>
     ? whiteboardJsonParser(req, res, next)
     : defaultJsonParser(req, res, next)
 );
-app.use((req, res, next) =>
-  req.path.startsWith('/api/whiteboard')
-    ? whiteboardUrlParser(req, res, next)
-    : defaultUrlParser(req, res, next)
-);
+app.use('/api', (req, res, next) => {
+  // Personal data: shared caches must not keep it, browsers must ask before reusing it.
+  res.set('Cache-Control', 'private, no-cache');
+  next();
+});
 app.use(verifyCsrf);
 
 app.use('/uploads/avatars', express.static(path.join(uploadsDir, 'avatars'), {
@@ -168,7 +169,7 @@ app.use('/uploads/avatars', express.static(path.join(uploadsDir, 'avatars'), {
 }), (req, res) => {
   res.status(404).json({ error: 'Avatar not found' });
 });
-app.get('/uploads/*', verifyToken, serveProtectedUpload);
+app.get('/uploads/*', fileLinkOrLogin, serveProtectedUpload);
 
 app.use((req, res, next) => {
   req.io = io;
@@ -187,6 +188,7 @@ app.use('/api/session-chat', sessionChatRoutes);
 app.use('/api/notes', notesRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/progress', progressRoutes);
+app.use('/api/files', fileRoutes);
 app.use('/api/study-groups', studyGroupRoutes);
 app.use('/api/live-sessions', liveSessionRoutes);
 

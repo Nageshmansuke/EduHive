@@ -10,7 +10,9 @@ import FileAttachment from '../models/FileAttachment.js';
 import WhiteboardSession from '../models/WhiteboardSession.js';
 import User from '../models/User.js';
 import { canViewNote, getEnrolledCourseIds, getMyGroupIds } from '../services/accessService.js';
+import { verifyFileToken } from '../config/jwt.js';
 import { AppError } from '../utils/errors.js';
+import { verifyToken } from './auth.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -184,64 +186,69 @@ export const unlinkUploadIfUnused = async (fileUrl, opts = {}) => {
   }
 };
 
-export const serveProtectedUpload = async (req, res) => {
+/** Throws unless `user` may open this file. Returns its place on disk. */
+export const checkUploadAccess = async (filePath, user) => {
+  const resolvedPath = resolveUploadPath(filePath);
+  if (!resolvedPath) throw new AppError('Invalid file path', 400);
+  const notFound = () => new AppError('File not found', 404);
+
+  let authorized = false;
+  if (filePath.startsWith('/uploads/snapshots/')) {
+    const session = await WhiteboardSession.findOne({ snapshot_url: filePath }, { _id: 0, created_by: 1, group_id: 1, 'participants.user_id': 1 }).lean();
+    if (!session) throw notFound();
+    authorized = user.role === 'ADMIN' || (session.group_id
+      ? (await getMyGroupIds(user.user_id)).has(session.group_id)
+      : session.created_by === user.user_id || session.participants.some((p) => p.user_id === user.user_id));
+  } else {
+    const content = await Content.findOne({ file_url: filePath }, { _id: 0, course_id: 1, uploaded_by: 1, status: 1 }).lean();
+    if (content) {
+      const course = await Course.findOne({ course_id: content.course_id }, { _id: 0, course_id: 1, instructor_id: 1, status: 1 }).lean();
+      if (!course) throw notFound();
+      if (user.role === 'ADMIN' || course.instructor_id === user.user_id || content.uploaded_by === user.user_id) {
+        authorized = true;
+      } else if (course.status === 'APPROVED' && content.status === 'APPROVED') {
+        // Other teachers' lessons are not theirs to open.
+        authorized = user.role === 'STUDENT' && (await getEnrolledCourseIds(user.user_id)).has(course.course_id);
+      }
+    } else {
+      const fields = { _id: 0, note_id: 1, user_id: 1, is_public: 1, group_id: 1 };
+      let note = await StudyNote.findOne({ file_url: filePath }, fields).lean();
+      if (!note) {
+        const attachment = await FileAttachment.findOne({ file_url: filePath }, { _id: 0, note_id: 1 }).lean();
+        note = attachment && await StudyNote.findOne({ note_id: attachment.note_id }, fields).lean();
+      }
+      if (!note) throw notFound();
+      authorized = await canViewNote(note, user);
+    }
+  }
+  if (!authorized) throw new AppError('Access denied', 403);
+  return resolvedPath;
+};
+
+/** A file link (see routes/files.js) identifies its user; without one the normal login applies. */
+export const fileLinkOrLogin = async (req, res, next) => {
+  if (!req.query.access) return verifyToken(req, res, next);
+  try {
+    const { user_id, path: allowedPath } = verifyFileToken(String(req.query.access));
+    if (decodeURIComponent(req.path) !== allowedPath) throw new Error('other file');
+    const user = await User.findOne({ user_id, is_blocked: { $ne: true } }, { _id: 0, user_id: 1, role: 1 }).lean();
+    if (!user) throw new Error('no user');
+    req.user = user;
+    return next();
+  } catch {
+    return next(new AppError('This link has expired. Open the file from EduHive again.', 401));
+  }
+};
+
+export const serveProtectedUpload = async (req, res, next) => {
   try {
     let decodedPath;
     try {
       decodedPath = decodeURIComponent(req.path);
     } catch {
-      return res.status(400).json({ error: 'Invalid file path' });
+      throw new AppError('Invalid file path', 400);
     }
-
-    const resolvedPath = resolveUploadPath(decodedPath);
-    if (!resolvedPath) {
-      return res.status(400).json({ error: 'Invalid file path' });
-    }
-
-    let authorized = false;
-
-    if (decodedPath.startsWith('/uploads/snapshots/')) {
-      const session = await WhiteboardSession.findOne({ snapshot_url: decodedPath }, { _id: 0, created_by: 1, group_id: 1, 'participants.user_id': 1 });
-      if (!session) return res.status(404).json({ error: 'File not found' });
-      authorized =
-        req.user.role === 'ADMIN' ||
-        (session.group_id
-          ? (await getMyGroupIds(req.user.user_id)).has(session.group_id)
-          : session.created_by === req.user.user_id || session.participants.some((p) => p.user_id === req.user.user_id));
-    } else {
-      const content = await Content.findOne({ file_url: decodedPath }, { _id: 0, course_id: 1, uploaded_by: 1, status: 1 });
-      if (content) {
-        const course = await Course.findOne({ course_id: content.course_id }, { _id: 0, course_id: 1, instructor_id: 1, status: 1 });
-        if (!course) return res.status(404).json({ error: 'File not found' });
-
-        if (
-          req.user.role === 'ADMIN' ||
-          course.instructor_id === req.user.user_id ||
-          content.uploaded_by === req.user.user_id
-        ) {
-          authorized = true;
-        } else if (course.status === 'APPROVED' && content.status === 'APPROVED') {
-          // Other teachers' lessons are not theirs to open.
-          authorized = req.user.role === 'STUDENT' && (await getEnrolledCourseIds(req.user.user_id)).has(course.course_id);
-        }
-      } else {
-        const note = await StudyNote.findOne({ file_url: decodedPath }, { _id: 0, note_id: 1, user_id: 1, is_public: 1, group_id: 1 });
-        if (note) {
-          authorized = await canViewNote(note, req.user);
-        } else {
-          const attachment = await FileAttachment.findOne({ file_url: decodedPath }, { _id: 0, note_id: 1 });
-          if (!attachment) return res.status(404).json({ error: 'File not found' });
-          const parentNote = await StudyNote.findOne({ note_id: attachment.note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1, group_id: 1 });
-          if (!parentNote) return res.status(404).json({ error: 'File not found' });
-          authorized = await canViewNote(parentNote, req.user);
-        }
-      }
-    }
-
-    if (!authorized) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
-
+    const resolvedPath = await checkUploadAccess(decodedPath, req.user);
     setUploadHeaders(res, resolvedPath);
     res.set('Cache-Control', 'private, max-age=300');
     // sendFile streams from disk and answers Range requests, so video can seek.
@@ -249,7 +256,6 @@ export const serveProtectedUpload = async (req, res) => {
       if (err && !res.headersSent) res.status(404).json({ error: 'File not found' });
     });
   } catch (error) {
-    console.error('Protected upload error:', error);
-    return res.status(500).json({ error: 'Failed to serve file' });
+    return next(error);
   }
 };

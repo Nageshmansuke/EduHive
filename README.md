@@ -68,7 +68,9 @@ These are lab results from k6 on a 2-core machine, with a warm cache and a simul
 - Nobody can give themselves power: an admin approves each teacher, and admin registration needs a secret code.
 - Teachers can only reach their own subjects, courses and students. Study groups are invisible to anyone who is not a member.
 - Input is validated with Zod, and uploads are checked by content as well as by name.
-- Logins, API requests and socket events are rate limited.
+- Logins, API requests and socket events are rate limited, per visitor and per account.
+- A Content Security Policy limits which scripts and servers the site can use.
+- The public demo logins are refused when `NODE_ENV=production`.
 
 ## Run it locally
 
@@ -137,7 +139,7 @@ The password for all demo accounts is `Demo@12345`. Choose the matching role on 
 
 ## Tests
 
-The 58 automated tests start real servers and cover permissions, study groups, chat, calls, uploads and AI limits. They need a local MongoDB. Redis is optional, and the multi-server tests are skipped without it.
+The 63 automated tests start real servers and cover permissions, study groups, chat, calls, uploads and AI limits. They need a local MongoDB. Redis is optional, and the multi-server tests are skipped without it.
 
 ```bash
 docker run -d -p 127.0.0.1:27017:27017 mongo:7
@@ -152,7 +154,7 @@ In Windows PowerShell, run `$env:TEST_REDIS_URL="redis://127.0.0.1:6379"` first,
 ## Deploy
 
 1. **Backend:** use a Node host that stays on, such as Render, because live connections must remain open. Uploaded files need a persistent disk.
-2. **Frontend:** import the repository in Vercel and set `REACT_APP_BACKEND_URL` to the backend address. `vercel.json` contains the build settings.
+2. **Frontend:** import the repository in Vercel and set `REACT_APP_BACKEND_URL` to the backend address. `vercel.json` contains the build settings. If your backend address changes, update it in the `Content-Security-Policy` line there too, or the browser will block the connection.
 
 To run several backend instances, set `REDIS_URL`, turn on sticky sessions and give them shared file storage.
 

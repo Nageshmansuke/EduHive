@@ -3,6 +3,7 @@ import { useParams, Link } from 'react-router-dom';
 import axios from 'axios';
 import { useAuth } from '../contexts/AuthContext';
 import AppLayout from '../components/AppLayout';
+import FileLink from '../components/FileLink';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -279,7 +280,6 @@ export default function CourseDetail() {
               {contents.map((item, idx) => {
                 const isDone = completedIds.has(item.content_id);
                 const Icon = item.type === 'VIDEO' ? Video : item.type === 'MARKDOWN' ? FileCode : FileText;
-                const fileHref = item.file_url?.startsWith('http') ? item.file_url : `${API_URL}${item.file_url}`;
 
                 return (
                   <div key={item.content_id} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -304,14 +304,12 @@ export default function CourseDetail() {
 
                     <div className="flex items-center gap-2 shrink-0">
                       {item.file_url && (
-                        <a
-                          href={fileHref}
-                          target="_blank"
-                          rel="noreferrer"
+                        <FileLink
+                          url={item.file_url}
                           className="eh-btn-outline px-3 py-1.5 text-xs"
                         >
                           Open <ExternalLink size={12} />
-                        </a>
+                        </FileLink>
                       )}
                       {user?.role === 'STUDENT' && enrolled && (
                         <button

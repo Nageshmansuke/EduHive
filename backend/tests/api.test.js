@@ -117,6 +117,68 @@ test('cookie sessions need the CSRF header for writes', async () => {
   assert.equal((await call(srv.base, 'POST', '/api/notes', { body, headers: { cookie, 'x-csrf-token': 'abc' } })).status, 201);
 });
 
+test('the site gets its CSRF token from /me, because it cannot read another domain\'s cookie', async () => {
+  const cookie = `session_token=${T.s1}; csrf_token=abc`;
+  assert.equal((await call(srv.base, 'GET', '/api/auth/me', { headers: { cookie } })).body.csrf_token, 'abc');
+  const fresh = (await call(srv.base, 'GET', '/api/auth/me', { headers: { cookie: `session_token=${T.s1}` } })).body.csrf_token;
+  assert.match(fresh, /^[0-9a-f]{64}$/);
+  // Another website may not read it.
+  const res = await fetch(`${srv.base}/api/auth/me`, { headers: { cookie, origin: 'https://evil.example' } });
+  assert.equal(res.status, 403);
+  assert.equal(res.headers.get('access-control-allow-origin'), null);
+});
+
+test('a plain HTML form on another website cannot sign anyone in', async () => {
+  const res = await fetch(`${srv.base}/api/auth/login`, {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: `email=s1@test.dev&password=${encodeURIComponent(PASSWORD)}`
+  });
+  assert.equal(res.status, 400);
+});
+
+test('the public demo password does not work in production', async () => {
+  const body = { email: 'Priya.Admin@eduhive.dev', password: 'Demo@12345' };
+  await User.create({ email: 'priya.admin@eduhive.dev', name: 'P', password: 'Demo@12345', role: 'ADMIN' });
+  assert.equal((await api('POST', '/api/auth/login', null, body)).status, 403);
+});
+
+test('login limits: real visitor address on Render, and per account from anywhere', async () => {
+  const render = await startServer(8196, { RENDER: 'true', RATE_LIMIT_AUTH_EMAIL_MAX: '6', RATE_LIMIT_AUTH_MAX: '3' });
+  try {
+    const attempt = (email, ip, xff = '10.0.0.1') => call(render.base, 'POST', '/api/auth/login', {
+      body: { email, password: 'wrong-password' }, headers: { 'cf-connecting-ip': ip, 'x-forwarded-for': xff }
+    }).then((r) => r.status);
+    // One visitor behind changing proxies is still one visitor.
+    assert.deepEqual([await attempt('a@x.dev', '1.1.1.1', '10.0.0.1'), await attempt('a@x.dev', '1.1.1.1', '10.0.0.2'), await attempt('a@x.dev', '1.1.1.1', '10.0.0.3')], [401, 401, 401]);
+    assert.equal(await attempt('a@x.dev', '1.1.1.1', '10.0.0.4'), 429);
+    assert.equal(await attempt('a@x.dev', '2.2.2.2'), 401, 'someone else is not affected');
+    // Guessing one account from many addresses stops too.
+    const many = [];
+    for (let i = 0; i < 8; i += 1) many.push(await attempt('b@x.dev', `3.3.3.${i}`));
+    assert.deepEqual(many, [401, 401, 401, 401, 401, 401, 429, 429]);
+  } finally {
+    await render.stop();
+  }
+});
+
+test('file links open one file, for people with access, and are not a login', async () => {
+  const form = file('# secret lesson', 'l.md', 'text/markdown');
+  Object.entries({ course_id: 'c1', title: 'Linked', type: 'MARKDOWN' }).forEach(([k, v]) => form.append(k, v));
+  const lesson = (await api('POST', '/api/content', 't1', form)).body;
+  await api('PATCH', `/api/content/${lesson.content_id}/status`, 'admin', { status: 'APPROVED' });
+  const link = (who) => api('POST', '/api/files/link', who, { path: lesson.file_url });
+  assert.equal((await link('t2')).status, 403);
+  assert.equal((await link('s3')).status, 403, 'not enrolled');
+  const { url } = (await link('s1')).body;
+  const open = await fetch(srv.base + url);
+  assert.equal(open.status, 200);
+  assert.equal(await open.text(), '# secret lesson');
+  const token = url.split('access=')[1];
+  assert.equal((await call(srv.base, 'GET', '/api/auth/me', { token })).status, 401, 'cannot sign in with it');
+  assert.equal((await fetch(`${srv.base}/uploads/markdown/other.md?access=${token}`)).status, 401);
+  assert.equal((await fetch(`${srv.base}${lesson.file_url}?access=${T.s1}`)).status, 401, 'a session token is not a file link');
+  assert.equal((await fetch(srv.base + lesson.file_url)).status, 401);
+});
+
 test('blocking a user takes effect immediately', async () => {
   await api('POST', '/api/auth/register', null, { email: 'b@test.dev', password: PASSWORD, name: 'B' });
   const r = await api('POST', '/api/auth/login', null, { email: 'b@test.dev', password: PASSWORD });

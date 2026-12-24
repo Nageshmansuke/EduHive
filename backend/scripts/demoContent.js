@@ -2,8 +2,10 @@
  * Demo content. Lesson text is real teaching material, checked for accuracy, so
  * the AI summary and quiz features have something meaningful to work with.
  */
-export const DEMO_PASSWORD = 'Demo@12345';
-const at = (name) => `${name}@eduhive.dev`;
+import { DEMO_EMAIL_DOMAIN, DEMO_PASSWORD } from '../utils/demoAccounts.js';
+
+export { DEMO_PASSWORD };
+const at = (name) => `${name}${DEMO_EMAIL_DOMAIN}`;
 
 export const USERS = [
   { key: 'priya', email: at('priya.admin'), name: 'Priya Sharma', role: 'ADMIN', bio: 'Platform administrator.', institution: 'EduHive' },

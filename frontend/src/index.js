@@ -3,7 +3,7 @@ import ReactDOM from "react-dom/client";
 import axios from "axios";
 import './index.css';
 import App from './App';
-import { getAuthToken, clearAuthToken } from './lib/authToken';
+import { getAuthToken, clearAuthToken, getCsrfToken, setCsrfToken } from './lib/authToken';
 
 const readCookie = (name) => {
   const match = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
@@ -19,7 +19,7 @@ axios.interceptors.request.use((config) => {
 
   const method = (config.method || 'get').toLowerCase();
   if (['post', 'put', 'patch', 'delete'].includes(method)) {
-    const csrfToken = readCookie('csrf_token');
+    const csrfToken = getCsrfToken() || readCookie('csrf_token');
     if (csrfToken) {
       config.headers = config.headers || {};
       config.headers['X-CSRF-Token'] = csrfToken;
@@ -30,7 +30,14 @@ axios.interceptors.request.use((config) => {
 
 axios.interceptors.response.use(
   (response) => response,
-  (error) => {
+  async (error) => {
+    // Signing in again in another tab changes the CSRF token. Fetch it and retry once.
+    const { config, response } = error;
+    if (response?.status === 403 && /CSRF/.test(response.data?.error || '') && !config.csrfRetried) {
+      const me = await axios.get(`${process.env.REACT_APP_BACKEND_URL}/api/auth/me`, { withCredentials: true });
+      setCsrfToken(me.data.csrf_token);
+      return axios({ ...config, csrfRetried: true });
+    }
     if (error.response?.status === 401) {
       clearAuthToken();
     }

@@ -1,6 +1,7 @@
 import rateLimit from 'express-rate-limit';
 import { RedisStore } from 'rate-limit-redis';
 import { getRedis } from '../config/redis.js';
+import { clientIp } from '../utils/clientIp.js';
 import { verifySessionToken } from '../config/jwt.js';
 
 const DEFAULT_WINDOW_MS = Math.max(parseInt(process.env.RATE_LIMIT_WINDOW_MS, 10) || 15 * 60 * 1000, 1000);
@@ -12,7 +13,7 @@ const parseLimit = (envKey, fallback) => {
 
 // Normalize IPv4-mapped IPv6 addresses and mask IPv6 to its /64 prefix.
 const safeIpKey = (req) => {
-  const raw = req.ip || req.socket?.remoteAddress || 'unknown';
+  const raw = clientIp(req);
   const ip = raw.startsWith('::ffff:') ? raw.slice(7) : raw;
   return ip.includes(':') ? `${ip.split(':').slice(0, 4).join(':')}::/64` : ip;
 };
@@ -35,10 +36,8 @@ const tokenUserOrIpKey = (req) => {
   return `ip:${safeIpKey(req)}`;
 };
 
-const loginAccountKey = (req) => {
-  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase().slice(0, 254) : '';
-  return `${safeIpKey(req)}|${email}`;
-};
+const loginEmail = (req) => (typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase().slice(0, 254) : '');
+const loginAccountKey = (req) => `${safeIpKey(req)}|${loginEmail(req)}`;
 
 const createLimiter = ({ name, max, windowMs = DEFAULT_WINDOW_MS, message, keyGenerator = safeIpKey, skipSuccessfulRequests = false }) => {
   const redis = getRedis();
@@ -63,7 +62,9 @@ export const globalLimiter = createLimiter({
   message: 'Too many requests, please try again later.'
 });
 
-// Two layers against password guessing: tight per IP + account, looser per IP.
+// Three layers against password guessing: per IP, per IP + account, and per account
+// from anywhere (for guessing spread over many addresses). The last one is loose,
+// so that a stranger cannot easily lock someone out of their own account.
 export const authMutationLimiter = [
   createLimiter({
     name: 'auth-ip',
@@ -76,6 +77,13 @@ export const authMutationLimiter = [
     max: parseLimit('RATE_LIMIT_AUTH_MAX', 10),
     skipSuccessfulRequests: true,
     keyGenerator: loginAccountKey,
+    message: 'Too many authentication attempts, please try again later.'
+  }),
+  createLimiter({
+    name: 'auth-email',
+    max: parseLimit('RATE_LIMIT_AUTH_EMAIL_MAX', 100),
+    skipSuccessfulRequests: true,
+    keyGenerator: loginEmail,
     message: 'Too many authentication attempts, please try again later.'
   })
 ];

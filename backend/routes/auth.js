@@ -9,6 +9,7 @@ import { createSession, revokeSession } from '../services/authService.js';
 import { validate } from '../middleware/validate.js';
 import { authMutationLimiter } from '../middleware/rateLimiters.js';
 import { log } from '../utils/logger.js';
+import { isDemoLogin } from '../utils/demoAccounts.js';
 import { loginBodySchema, registerBodySchema } from '../schemas/validation.js';
 
 const router = express.Router();
@@ -123,6 +124,13 @@ router.post('/login', authMutationLimiter, validate({ body: loginBodySchema }), 
   try {
     const { email, password, role } = req.body;
 
+    // The demo password is printed in the README. If demo data ever reaches a live
+    // database, those accounts (one is an admin) must not open.
+    if (isProduction && process.env.ALLOW_DEMO_ACCOUNTS !== 'true' && isDemoLogin(email, password)) {
+      log.warn('demo account sign-in refused in production');
+      return res.status(403).json({ error: 'Demo accounts are turned off on this site.' });
+    }
+
     // Find user
     const user = await User.findOne({ email: email.toLowerCase().trim() });
     const passwordMatch = await bcrypt.compare(password, user?.password || DUMMY_HASH);
@@ -156,8 +164,16 @@ router.post('/login', authMutationLimiter, validate({ body: loginBodySchema }), 
 
 router.get('/me', verifyToken, async (req, res, next) => {
   try {
+    // The site and the API are on different domains, so the site cannot read the
+    // CSRF cookie itself. CORS lets only our own site read it from this reply.
+    let csrfToken = req.cookies?.csrf_token;
+    if (req.cookies?.session_token && !csrfToken) {
+      csrfToken = generateCsrfToken();
+      res.cookie('csrf_token', csrfToken, csrfCookieOptions(SESSION_MAX_AGE_MS));
+    }
     const isStudent = req.user.role === 'STUDENT';
     const userResponse = {
+      csrf_token: csrfToken || null,
       user_id: req.user.user_id,
       email: req.user.email,
       name: req.user.name,

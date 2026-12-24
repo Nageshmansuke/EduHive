@@ -3,12 +3,21 @@ import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { nextPath } from '../lib/nextPath';
-import { setAuthToken, clearAuthToken } from '../lib/authToken';
+import { setAuthToken, clearAuthToken, keepTokenForThisTab, setCsrfToken } from '../lib/authToken';
 
 const AuthContext = createContext();
 
 const API_URL = process.env.REACT_APP_BACKEND_URL;
 const SLOW_START_MS = 3000;
+
+/** Right after signing in: did the browser keep our cookie? `fetch`, because axios would add the token. */
+const checkCookieWasKept = async () => {
+  try {
+    const res = await fetch(`${API_URL}/api/auth/me`, { credentials: 'include' });
+    if (res.status === 401) keepTokenForThisTab();
+    else if (res.ok) setCsrfToken((await res.json()).csrf_token);
+  } catch { /* offline: the token in memory still works */ }
+};
 
 export const useAuth = () => {
   const context = useContext(AuthContext);
@@ -40,7 +49,9 @@ export const AuthProvider = ({ children }) => {
         withCredentials: true
       });
       if (askedAt !== signIns.current) return;
-      setUser(response.data);
+      const { csrf_token, ...me } = response.data;
+      setCsrfToken(csrf_token);
+      setUser(me);
       setIsAuthenticated(true);
     } catch (error) {
       if (askedAt !== signIns.current) return;
@@ -69,6 +80,7 @@ export const AuthProvider = ({ children }) => {
 
       if (response.data?.token) {
         setAuthToken(response.data.token);
+        checkCookieWasKept();
       }
       signIns.current += 1;
       setUser(response.data.user);
@@ -95,6 +107,7 @@ export const AuthProvider = ({ children }) => {
 
       if (response.data?.token) {
         setAuthToken(response.data.token);
+        checkCookieWasKept();
       }
       signIns.current += 1;
       setUser(response.data.user);

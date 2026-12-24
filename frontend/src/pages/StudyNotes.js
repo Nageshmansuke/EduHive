@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import { useAuth } from '../contexts/AuthContext';
 import AppLayout from '../components/AppLayout';
+import FileLink from '../components/FileLink';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import {
   FileText,
@@ -312,7 +313,6 @@ export default function StudyNotes() {
             {displayedNotes.map((note) => {
               const isOwner = note.user_id === user?.user_id || user?.role === 'ADMIN';
               const canEdit = isOwner || note.group_id || note.my_permission === 'EDIT';
-              const fileHref = note.file_url?.startsWith('http') ? note.file_url : `${API_URL}${note.file_url}`;
               return (
                 <div key={note.note_id} className="eh-panel p-5 flex flex-col justify-between gap-4">
                   <div className="space-y-2.5">
@@ -349,15 +349,13 @@ export default function StudyNotes() {
                     </div>
                     <div className="flex items-center gap-1">
                       {note.file_url && (
-                        <a
-                          href={fileHref}
-                          target="_blank"
-                          rel="noreferrer"
+                        <FileLink
+                          url={note.file_url}
                           className="p-2 rounded-lg text-primary hover:bg-primary/10"
                           title="Open attached file"
                         >
                           <ExternalLink size={15} />
-                        </a>
+                        </FileLink>
                       )}
                       {canEdit && (
                         <button

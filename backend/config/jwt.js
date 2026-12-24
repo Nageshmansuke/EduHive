@@ -32,6 +32,17 @@ export const signSessionToken = (payload) =>
     audience: JWT_AUDIENCE
   });
 
+// A separate audience, so a file link can never be used as a login and the reverse.
+const FILE_AUDIENCE = 'eduhive-file';
+
+export const signFileToken = ({ user_id, path }) =>
+  jwt.sign({ user_id, path }, getJwtSecret(), {
+    algorithm: JWT_ALGORITHM, expiresIn: '2h', issuer: JWT_ISSUER, audience: FILE_AUDIENCE // long enough to watch a lecture
+  });
+
+export const verifyFileToken = (token) =>
+  jwt.verify(token, getJwtSecret(), { algorithms: [JWT_ALGORITHM], issuer: JWT_ISSUER, audience: FILE_AUDIENCE });
+
 export const verifySessionToken = (token) =>
   jwt.verify(token, getJwtSecret(), {
     algorithms: [JWT_ALGORITHM],

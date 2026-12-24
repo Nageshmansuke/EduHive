@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import AppLayout from '../components/AppLayout';
+import FileLink from '../components/FileLink';
 import { CheckCircle, XCircle, Trash2, BookOpen, FileText, BarChart3, FileCheck, ExternalLink, GraduationCap } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -202,9 +203,9 @@ export default function AdminApprovals() {
                   <p className="text-xs text-muted-foreground mt-1">{l.course_title} · {l.instructor_name}</p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <a href={`${API_URL}${l.file_url}`} target="_blank" rel="noreferrer" className="eh-btn-outline px-3 py-1.5 text-xs">
+                  <FileLink url={l.file_url} className="eh-btn-outline px-3 py-1.5 text-xs">
                     Open <ExternalLink size={12} />
-                  </a>
+                  </FileLink>
                   <button onClick={() => updateLessonStatus(l.content_id, 'APPROVED')} className="eh-btn-primary px-3 py-1.5 text-xs">
                     <CheckCircle size={14} /> Approve
                   </button>

@@ -137,6 +137,8 @@ export const createLiveSessionBodySchema = z.object({
 const role = z.enum(['STUDENT', 'TEACHER', 'ADMIN']);
 export const subjectsSchema = z.array(z.enum(COURSE_CATEGORIES)).max(COURSE_CATEGORIES.length).transform((s) => [...new Set(s)]);
 
+export const fileLinkBodySchema = z.object({ path: z.string().max(500).startsWith('/uploads/') });
+
 export const createGroupBodySchema = z.object({
   name: z.string().trim().min(1, 'Group name is required').max(80),
   description: z.string().trim().max(500).default(''),

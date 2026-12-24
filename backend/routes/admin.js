@@ -205,7 +205,7 @@ router.patch('/users/:user_id/block', verifyToken, checkPermission('ADMIN'), asy
     }
 
     user.is_blocked = !!is_blocked;
-    user.blocked_reason = !!is_blocked ? (reason || 'Suspended by administrator') : '';
+    user.blocked_reason = !!is_blocked ? (String(reason || '').trim().slice(0, 300) || 'Suspended by administrator') : '';
     user.updated_at = new Date();
     await user.save();
 
