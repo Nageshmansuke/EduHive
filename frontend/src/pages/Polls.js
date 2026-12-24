@@ -3,6 +3,7 @@ import axios from 'axios';
 import { useAuth } from '../contexts/AuthContext';
 import { useSocket } from '../contexts/SocketContext';
 import AppLayout from '../components/AppLayout';
+import CourseSelect from '../components/CourseSelect';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { BarChart3, Plus, CheckCircle2, Lock, X } from 'lucide-react';
 import { toast } from 'sonner';
@@ -39,6 +40,7 @@ export default function Polls() {
   const [question, setQuestion] = useState('');
   const [options, setOptions] = useState(['', '']);
   const [durationMinutes, setDurationMinutes] = useState('');
+  const [courseId, setCourseId] = useState('');
   const [creating, setCreating] = useState(false);
 
   const loadPolls = useCallback(async (targetPage = 1, append = false) => {
@@ -111,6 +113,7 @@ export default function Polls() {
         {
           question,
           options: cleanOpts,
+          course_id: courseId || undefined,
           duration_minutes: durationMinutes ? parseInt(durationMinutes, 10) : undefined
         },
         { withCredentials: true }
@@ -196,7 +199,7 @@ export default function Polls() {
         </div>
 
         {loading ? (
-          <div className="grid md:grid-cols-2 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {[1, 2].map((i) => <div key={i} className="eh-panel h-56 animate-pulse bg-muted/40" />)}
           </div>
         ) : polls.length === 0 ? (
@@ -206,7 +209,7 @@ export default function Polls() {
             <p className="text-sm text-muted-foreground">Create a poll to gather live responses.</p>
           </div>
         ) : (
-          <div className="grid md:grid-cols-2 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {polls.map((poll) => {
               const totalVotes = (poll.options || []).reduce((sum, o) => sum + (o.votes || 0), 0);
               const myVote = poll.my_vote;
@@ -319,6 +322,7 @@ export default function Polls() {
             </DialogTitle>
           </DialogHeader>
           <form onSubmit={handleCreatePoll} className="space-y-4 mt-2">
+            <CourseSelect value={courseId} onChange={setCourseId} />
             <div>
               <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
                 Question

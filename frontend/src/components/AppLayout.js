@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { toast } from 'sonner';
 import { useAuth } from '../contexts/AuthContext';
+import { useSocket } from '../contexts/SocketContext';
 import { Sheet, SheetContent } from './ui/sheet';
 import ThemeToggle from './ThemeToggle';
 import {
@@ -36,7 +38,7 @@ const NavGroup = ({ title, items, location, onNavigate, testIdPrefix }) => {
       <div className="space-y-0.5">
         {items.map((item) => {
           const Icon = item.icon;
-          const isActive = location.pathname === item.path;
+          const isActive = location.pathname === item.path || location.pathname.startsWith(`${item.path}/`);
           return (
             <Link
               key={item.path}
@@ -71,6 +73,19 @@ export const AppLayout = ({ children, title, subtitle }) => {
   const { user, logout } = useAuth();
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const { socket } = useSocket();
+  const navigate = useNavigate();
+
+  // A friend started a call: say so on whatever page this person is on.
+  useEffect(() => {
+    if (!socket) return undefined;
+    const onCall = ({ group_id, group_name, session_id, by }) => toast(`${by} started a study call in ${group_name}`, {
+      id: `call-${session_id}`, duration: 20_000,
+      action: { label: 'Join', onClick: () => navigate(`/video-classroom?session=${session_id}&group=${group_id}`) }
+    });
+    socket.on('group_call_started', onCall);
+    return () => socket.off('group_call_started', onCall);
+  }, [socket, navigate]);
 
   const isStudent = user?.role === 'STUDENT';
   const isTeacher = user?.role === 'TEACHER';
@@ -84,7 +99,7 @@ export const AppLayout = ({ children, title, subtitle }) => {
           items: [
             { path: '/dashboard', label: 'Overview', icon: LayoutDashboard },
             { path: '/admin/users', label: 'User Management', icon: Users },
-            { path: '/admin/approvals', label: 'Course Approvals', icon: CheckCircle },
+            { path: '/admin/approvals', label: 'Approvals', icon: CheckCircle },
             { path: '/admin/analytics', label: 'Analytics & Audit', icon: LineChart }
           ]
         },
@@ -116,8 +131,7 @@ export const AppLayout = ({ children, title, subtitle }) => {
           title: 'Teaching',
           items: [
             { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-            { path: '/teacher/courses', label: 'My Courses', icon: GraduationCap },
-            { path: '/courses', label: 'Course Catalog', icon: BookOpen }
+            { path: '/teacher/courses', label: 'My Courses', icon: GraduationCap }
           ]
         },
         {
@@ -151,8 +165,9 @@ export const AppLayout = ({ children, title, subtitle }) => {
         ]
       },
       {
-        title: 'Collaboration',
+        title: 'Study Together',
         items: [
+          { path: '/groups', label: 'Group Study', icon: Users },
           { path: '/video-classroom', label: 'Live & Study Rooms', icon: Video, isLive: true },
           { path: '/whiteboard', label: 'Whiteboard', icon: PenTool },
           { path: '/notes', label: 'Study Notes', icon: FileText },
@@ -287,6 +302,11 @@ export const AppLayout = ({ children, title, subtitle }) => {
         </header>
 
         <main className="flex-1 px-4 sm:px-8 py-6 sm:py-8 max-w-7xl w-full mx-auto">
+          {user?.teacher_request === 'PENDING' && (
+            <p className="eh-panel p-4 mb-6 text-sm" role="status" data-testid="teacher-pending">
+              Your teacher account is waiting for admin approval. You can use EduHive as a student until then.
+            </p>
+          )}
           {children}
         </main>
       </div>

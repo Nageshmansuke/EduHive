@@ -11,19 +11,24 @@ import { noteListQuerySchema, createNoteBodySchema, updateNoteBodySchema, shareN
 import { upload, getPublicFileUrl, unlinkUploadIfUnused, assertFileContent, DOCUMENT_KINDS, MATERIAL_KINDS } from '../middleware/upload.js';
 import { trackNoteCreated } from '../utils/gamification.js';
 import { deleteNoteCascade } from '../utils/cascadeDelete.js';
+import { AppError } from '../utils/errors.js';
 import { parsePagination, applyPaginationHeaders, slicePaginatedDocs } from '../utils/pagination.js';
-import { canViewNote, canEditNote } from '../services/accessService.js';
+import { assertCanCreateIn, canViewNote, canEditNote, getMyGroupIds } from '../services/accessService.js';
 
 const router = express.Router();
 
 router.get('/', verifyToken, validate({ query: noteListQuerySchema }), async (req, res, next) => {
   try {
-    const { course_id, user_id, public_only } = req.query;
+    const { course_id, group_id, user_id, public_only } = req.query;
     const query = {};
+    const myGroups = await getMyGroupIds(req.user.user_id);
 
     if (course_id) query.course_id = course_id;
 
-    if (public_only === 'true') {
+    if (group_id) {
+      if (!myGroups.has(group_id) && req.user.role !== 'ADMIN') return res.status(403).json({ error: 'You are not a member of this study group' });
+      query.group_id = group_id;
+    } else if (public_only === 'true') {
       query.is_public = true;
     } else if (user_id) {
       // `?user_id=` was previously trusted outright, letting any caller list
@@ -37,7 +42,8 @@ router.get('/', verifyToken, validate({ query: noteListQuerySchema }), async (re
     } else {
       query.$or = [
         { user_id: req.user.user_id },
-        { is_public: true }
+        { is_public: true },
+        { group_id: { $in: [...myGroups] } }
       ];
     }
 
@@ -95,8 +101,8 @@ router.get('/:note_id', verifyToken, async (req, res, next) => {
 
 router.post('/', verifyToken, validate({ body: createNoteBodySchema }), async (req, res, next) => {
   try {
-    const { title, content, course_id, tags, is_public } = req.body;
-    if (!title) return res.status(400).json({ error: 'Title is required' });
+    const { title, content, course_id, group_id, tags, is_public } = req.body;
+    await assertCanCreateIn({ course_id, group_id }, req.user, { courseRequired: false });
 
     const note = new StudyNote({
       user_id: req.user.user_id,
@@ -104,6 +110,7 @@ router.post('/', verifyToken, validate({ body: createNoteBodySchema }), async (r
       title,
       content: content || '',
       course_id: course_id || null,
+      group_id: group_id || null,
       tags: tags || [],
       is_public: is_public || false,
       file_type: 'TEXT'
@@ -120,11 +127,13 @@ router.post('/', verifyToken, validate({ body: createNoteBodySchema }), async (r
 
 router.post('/upload', verifyToken, uploadLimiter, upload.single('file'), async (req, res, next) => {
   try {
-    const { title, course_id, is_public } = req.body;
+    const { title, course_id, group_id, is_public } = req.body;
     if (!title || !req.file) {
       if (req.file) fs.unlink(req.file.path, () => {});
       return res.status(400).json({ error: 'Title and file are required' });
     }
+    if ([title, course_id, group_id].some((v) => v !== undefined && typeof v !== 'string')) throw new AppError('Invalid fields', 400);
+    await assertCanCreateIn({ course_id, group_id }, req.user, { courseRequired: false });
     await assertFileContent(req.file, DOCUMENT_KINDS);
 
     let fileType = 'TEXT';
@@ -136,6 +145,7 @@ router.post('/upload', verifyToken, uploadLimiter, upload.single('file'), async 
       user_name: req.user.name,
       title,
       course_id: course_id || null,
+      group_id: group_id || null,
       is_public: is_public === 'true',
       file_path: req.file.path,
       file_url: getPublicFileUrl(req.file),
@@ -155,7 +165,7 @@ router.post('/upload', verifyToken, uploadLimiter, upload.single('file'), async 
 router.patch('/:note_id', verifyToken, validate({ body: updateNoteBodySchema }), async (req, res, next) => {
   try {
     const { note_id } = req.params;
-    const note = await StudyNote.findOne({ note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1 }).lean();
+    const note = await StudyNote.findOne({ note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1, group_id: 1 }).lean();
     if (!note) return res.status(404).json({ error: 'Note not found' });
     if (!(await canEditNote(note, req.user))) return res.status(403).json({ error: 'Not authorized' });
 
@@ -231,7 +241,7 @@ router.post('/:note_id/share', verifyToken, shareLimiter, validate({ body: share
 
 router.get('/:note_id/collaborators', verifyToken, async (req, res, next) => {
   try {
-    const note = await StudyNote.findOne({ note_id: req.params.note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1 });
+    const note = await StudyNote.findOne({ note_id: req.params.note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1, group_id: 1 });
     if (!note) return res.status(404).json({ error: 'Note not found' });
 
     if (note.user_id !== req.user.user_id && req.user.role !== 'ADMIN') {
@@ -251,7 +261,7 @@ router.get('/:note_id/collaborators', verifyToken, async (req, res, next) => {
 
 router.delete('/:note_id/share/:collab_id', verifyToken, async (req, res, next) => {
   try {
-    const note = await StudyNote.findOne({ note_id: req.params.note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1 });
+    const note = await StudyNote.findOne({ note_id: req.params.note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1, group_id: 1 });
     if (!note) return res.status(404).json({ error: 'Note not found' });
     
     if (note.user_id !== req.user.user_id && req.user.role !== 'ADMIN') {
@@ -270,27 +280,14 @@ router.delete('/:note_id/share/:collab_id', verifyToken, async (req, res, next) 
 router.post('/:note_id/attachments/upload', verifyToken, uploadLimiter, upload.single('file'), async (req, res, next) => {
   try {
     const { description } = req.body;
-    const note = await StudyNote.findOne({ note_id: req.params.note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1 });
+    const note = await StudyNote.findOne({ note_id: req.params.note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1, group_id: 1 });
 
     if (!note) {
       if (req.file) fs.unlink(req.file.path, () => {});
       return res.status(404).json({ error: 'Note not found' });
     }
 
-    // Allow note owner or collaborators with EDIT permission
-    const isOwner = note.user_id === req.user.user_id;
-    let hasEditAccess = isOwner || req.user.role === 'ADMIN';
-
-    if (!hasEditAccess) {
-      const collab = await NoteCollaboration.findOne({
-        note_id: req.params.note_id,
-        shared_with: req.user.user_id,
-        permission_level: { $in: ['EDIT'] }
-      }, { _id: 1 });
-      hasEditAccess = !!collab;
-    }
-
-    if (!hasEditAccess) {
+    if (!(await canEditNote(note, req.user))) {
       if (req.file) fs.unlink(req.file.path, () => {});
       return res.status(403).json({ error: 'Not authorized to add attachments' });
     }
@@ -319,7 +316,7 @@ router.post('/:note_id/attachments/upload', verifyToken, uploadLimiter, upload.s
 
 router.get('/:note_id/attachments', verifyToken, async (req, res, next) => {
   try {
-    const note = await StudyNote.findOne({ note_id: req.params.note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1 });
+    const note = await StudyNote.findOne({ note_id: req.params.note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1, group_id: 1 });
     if (!note) return res.status(404).json({ error: 'Note not found' });
 
     // Previously unauthenticated-for-access: any logged-in user could list
@@ -352,7 +349,7 @@ router.delete('/:note_id/attachments/:attachment_id', verifyToken, async (req, r
     });
     if (!attachment) return res.status(404).json({ error: 'Attachment not found' });
 
-    const note = await StudyNote.findOne({ note_id: req.params.note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1 });
+    const note = await StudyNote.findOne({ note_id: req.params.note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1, group_id: 1 });
     if (!note) return res.status(404).json({ error: 'Note not found' });
 
     const isOwner = note.user_id === req.user.user_id;

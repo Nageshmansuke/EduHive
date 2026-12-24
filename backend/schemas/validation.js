@@ -15,7 +15,7 @@ export const courseListQuerySchema = z.object({
   ...pagination, status: z.enum(['PENDING', 'APPROVED', 'REJECTED']).optional(), mine: flag.optional()
 });
 export const noteListQuerySchema = z.object({
-  ...pagination, course_id: id.optional(), user_id: id.optional(), public_only: flag.optional()
+  ...pagination, course_id: id.optional(), group_id: id.optional(), user_id: id.optional(), public_only: flag.optional()
 });
 export const pollListQuerySchema = z.object({
   ...pagination, course_id: id.optional(), is_active: flag.optional(), poll_type: z.enum(['TEACHER', 'STUDENT']).optional()
@@ -77,6 +77,7 @@ export const shareNoteBodySchema = z.object({
 }).refine((d) => d.email || d.shared_with, { message: 'Provide the email of the person to share with' });
 
 export const createWhiteboardBodySchema = z.object({
+  group_id: id.nullable().optional(),
   name: z.string().trim().min(1).max(200).default('Untitled Whiteboard'),
   course_id: id.nullable().optional()
 });
@@ -109,6 +110,7 @@ export const updateCourseBodySchema = z.object({
 );
 
 export const createNoteBodySchema = z.object({
+  group_id: id.nullable().optional(),
   title: z.string().trim().min(1, 'Title is required').max(200),
   content: z.string().max(50000).optional(),
   course_id: z.string().trim().max(100).nullable().optional(),
@@ -124,6 +126,7 @@ export const createPollBodySchema = z.object({
 }).strict();
 
 export const createLiveSessionBodySchema = z.object({
+  group_id: id.nullable().optional(),
   title: z.string().trim().min(1, 'Session title is required').max(200),
   description: z.string().max(2000).optional(),
   course_id: z.string().trim().max(100).nullable().optional(),
@@ -131,19 +134,38 @@ export const createLiveSessionBodySchema = z.object({
   room_type: z.enum(['CLASSROOM', 'STUDY_ROOM']).optional()
 }).strict();
 
+const role = z.enum(['STUDENT', 'TEACHER', 'ADMIN']);
+export const subjectsSchema = z.array(z.enum(COURSE_CATEGORIES)).max(COURSE_CATEGORIES.length).transform((s) => [...new Set(s)]);
+
+export const createGroupBodySchema = z.object({
+  name: z.string().trim().min(1, 'Group name is required').max(80),
+  description: z.string().trim().max(500).default(''),
+  subject: z.enum(COURSE_CATEGORIES).default('General')
+});
+export const joinGroupBodySchema = z.object({
+  invite_code: z.string().trim().toUpperCase().regex(/^[A-Z0-9]{8}$/, 'An invite code has 8 letters and numbers')
+});
+export const changeRoleBodySchema = z.object({ role, subjects: subjectsSchema.optional() });
+export const teacherDecisionBodySchema = z.object({ decision: z.enum(['APPROVED', 'REJECTED']) });
+export const setSubjectsBodySchema = z.object({ subjects: subjectsSchema });
+
 export const loginBodySchema = z.object({
+  // The tab chosen on the sign-in form. It never grants anything, it only catches mistakes.
+  role: role.optional(),
   email: z.string().trim().email('Please enter a valid email address').max(254),
   password: z.string().min(1, 'Password is required').max(128)
 }).strict();
 
-// Strip unknown fields (including any client-supplied `role`) so public
-// registration always assigns STUDENT server-side.
+// `role` is a request, not a grant: see routes/auth.js.
 export const registerBodySchema = z.object({
   email: z.string().trim().email('Please enter a valid email address').max(254),
   // bcrypt reads only the first 72 bytes.
   password: z.string().min(8, 'Password must be at least 8 characters long').max(72),
-  name: z.string().trim().min(1, 'Name is required').max(100)
-}).strip();
+  name: z.string().trim().min(1, 'Name is required').max(100),
+  role: role.default('STUDENT'),
+  subjects: subjectsSchema.default([]),
+  admin_code: z.string().max(200).optional()
+}).strip().refine((d) => d.role !== 'TEACHER' || d.subjects.length > 0, { message: 'Choose at least one subject you teach' });
 
 export const updateProfileBodySchema = z.object({
   name: z.string().trim().min(1).max(100).optional(),

@@ -20,7 +20,7 @@ const STEPS = [
   {
     step: '01',
     title: 'Join with your role',
-    desc: 'Register as a Student or Teacher. Administrators oversee course quality, user safety, and platform governance from a central console.',
+    desc: 'Register as a student and start at once. Teachers choose their subjects and an admin approves them, so students know who is teaching.',
     icon: Users
   },
   {
@@ -31,8 +31,8 @@ const STEPS = [
   },
   {
     step: '03',
-    title: 'Teach live or collaborate in study rooms',
-    desc: 'Teachers launch official live classrooms with full whiteboard authority and screen sharing. Students can also open peer study rooms with friends.',
+    title: 'Study in a group, from anywhere',
+    desc: 'Create a private group, send friends the invite link, and meet online with video, a shared whiteboard, chat and notes. Teachers run live classes for their own courses.',
     icon: Video
   },
   {
@@ -101,26 +101,26 @@ export default function About() {
           })}
         </div>
 
-        <div className="grid md:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           <div className="eh-panel p-6 space-y-3">
             <GraduationCap size={22} className="text-primary" />
             <h3 className="font-heading font-bold text-lg">Student Permissions</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              Enroll in approved courses, create peer study rooms, vote in teacher & student polls, manage private/public notes, and track personal analytics.
+              Create private study groups, enroll in approved courses, vote in teacher & student polls, manage private/public notes, and track personal analytics.
             </p>
           </div>
           <div className="eh-panel p-6 space-y-3">
             <PenTool size={22} className="text-emerald-600 dark:text-emerald-400" />
             <h3 className="font-heading font-bold text-lg">Teacher Authority</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              Create & edit courses, host official classrooms, control whiteboard drawing permissions, share course notes, and run classroom polls.
+              Work inside your own subjects and courses: edit lessons, host live classrooms, control whiteboard drawing permissions, share course notes, and run classroom polls.
             </p>
           </div>
           <div className="eh-panel p-6 space-y-3">
             <ShieldCheck size={22} className="text-foreground" />
             <h3 className="font-heading font-bold text-lg">Admin Governance</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              Approve or reject courses, block/unblock accounts, moderate public notes or polls, and inspect full audit logs.
+              Approve teachers, courses and lessons, block/unblock accounts, moderate public notes or polls, and inspect full audit logs.
             </p>
           </div>
         </div>

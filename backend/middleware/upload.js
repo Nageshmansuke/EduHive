@@ -9,7 +9,7 @@ import StudyNote from '../models/StudyNote.js';
 import FileAttachment from '../models/FileAttachment.js';
 import WhiteboardSession from '../models/WhiteboardSession.js';
 import User from '../models/User.js';
-import { canViewNote, getEnrolledCourseIds } from '../services/accessService.js';
+import { canViewNote, getEnrolledCourseIds, getMyGroupIds } from '../services/accessService.js';
 import { AppError } from '../utils/errors.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -201,12 +201,13 @@ export const serveProtectedUpload = async (req, res) => {
     let authorized = false;
 
     if (decodedPath.startsWith('/uploads/snapshots/')) {
-      const session = await WhiteboardSession.findOne({ snapshot_url: decodedPath }, { _id: 0, created_by: 1, 'participants.user_id': 1 });
+      const session = await WhiteboardSession.findOne({ snapshot_url: decodedPath }, { _id: 0, created_by: 1, group_id: 1, 'participants.user_id': 1 });
       if (!session) return res.status(404).json({ error: 'File not found' });
       authorized =
         req.user.role === 'ADMIN' ||
-        session.created_by === req.user.user_id ||
-        session.participants.some((p) => p.user_id === req.user.user_id);
+        (session.group_id
+          ? (await getMyGroupIds(req.user.user_id)).has(session.group_id)
+          : session.created_by === req.user.user_id || session.participants.some((p) => p.user_id === req.user.user_id));
     } else {
       const content = await Content.findOne({ file_url: decodedPath }, { _id: 0, course_id: 1, uploaded_by: 1, status: 1 });
       if (content) {
@@ -220,20 +221,17 @@ export const serveProtectedUpload = async (req, res) => {
         ) {
           authorized = true;
         } else if (course.status === 'APPROVED' && content.status === 'APPROVED') {
-          if (req.user.role === 'STUDENT') {
-            authorized = (await getEnrolledCourseIds(req.user.user_id)).has(course.course_id);
-          } else {
-            authorized = true;
-          }
+          // Other teachers' lessons are not theirs to open.
+          authorized = req.user.role === 'STUDENT' && (await getEnrolledCourseIds(req.user.user_id)).has(course.course_id);
         }
       } else {
-        const note = await StudyNote.findOne({ file_url: decodedPath }, { _id: 0, note_id: 1, user_id: 1, is_public: 1 });
+        const note = await StudyNote.findOne({ file_url: decodedPath }, { _id: 0, note_id: 1, user_id: 1, is_public: 1, group_id: 1 });
         if (note) {
           authorized = await canViewNote(note, req.user);
         } else {
           const attachment = await FileAttachment.findOne({ file_url: decodedPath }, { _id: 0, note_id: 1 });
           if (!attachment) return res.status(404).json({ error: 'File not found' });
-          const parentNote = await StudyNote.findOne({ note_id: attachment.note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1 });
+          const parentNote = await StudyNote.findOne({ note_id: attachment.note_id }, { _id: 0, note_id: 1, user_id: 1, is_public: 1, group_id: 1 });
           if (!parentNote) return res.status(404).json({ error: 'File not found' });
           authorized = await canViewNote(parentNote, req.user);
         }

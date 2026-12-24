@@ -16,6 +16,7 @@ const whiteboardSessionSchema = new mongoose.Schema({
   },
   creator_name: String,
   course_id: String,
+  group_id: { type: String, default: null },
   participants: [{
     user_id: String,
     name: String,
@@ -45,6 +46,7 @@ const whiteboardSessionSchema = new mongoose.Schema({
 whiteboardSessionSchema.index({ course_id: 1, created_at: -1 });
 whiteboardSessionSchema.index({ created_by: 1, created_at: -1 });
 whiteboardSessionSchema.index({ is_active: 1 });
+whiteboardSessionSchema.index({ group_id: 1, created_at: -1 });
 
 const WhiteboardSession = mongoose.model('WhiteboardSession', whiteboardSessionSchema);
 export default WhiteboardSession;

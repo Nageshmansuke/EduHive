@@ -5,7 +5,6 @@ import Content from '../models/Content.js';
 import StudyNote from '../models/StudyNote.js';
 import NoteCollaboration from '../models/NoteCollaboration.js';
 import FileAttachment from '../models/FileAttachment.js';
-import StudyGroup from '../models/StudyGroup.js';
 import UserProgress from '../models/UserProgress.js';
 import LeaderboardEntry from '../models/LeaderboardEntry.js';
 import UserSession from '../models/UserSession.js';
@@ -15,6 +14,7 @@ import SavedSummary from '../models/SavedSummary.js';
 import AiUsage from '../models/AiUsage.js';
 import { invalidateTags } from './cache.js';
 import WhiteboardSession from '../models/WhiteboardSession.js';
+import { leaveAllGroups } from '../services/groupService.js';
 import { clearWhiteboardState } from '../services/whiteboardState.js';
 import { isPathInsideUploads, unlinkUploadIfUnused } from '../middleware/upload.js';
 
@@ -129,10 +129,7 @@ export const deleteUserCascade = async (user_id) => {
   // Also drop any note-sharing grants where this user was the recipient.
   await NoteCollaboration.deleteMany({ shared_with: user_id });
 
-  await StudyGroup.updateMany(
-    { 'members.user_id': user_id },
-    { $pull: { members: { user_id } } }
-  );
+  await leaveAllGroups(null, user_id);
 
   // Their seats in other people's courses, and their private AI data.
   const seats = await Enrollment.find({ user_id }, { _id: 0, course_id: 1 }).lean();

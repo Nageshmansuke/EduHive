@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import { useAuth } from '../contexts/AuthContext';
+import { useSocket } from '../contexts/SocketContext';
 import { useVideoRoom } from '../hooks/useVideoRoom';
 import AppLayout from '../components/AppLayout';
+import CourseSelect from '../components/CourseSelect';
 import SessionChatPanel from '../components/SessionChatPanel';
 import {
   Video, VideoOff, Mic, MicOff, Monitor, MonitorOff, PhoneOff, Users, Plus, Copy, UserX, MessageSquare
@@ -58,6 +61,11 @@ export default function VideoClassroom() {
   const isTeacherOrAdmin = user?.role === 'TEACHER' || user?.role === 'ADMIN';
 
   const [sessions, setSessions] = useState([]);
+  const isTeacher = user?.role === 'TEACHER';
+  const { connected } = useSocket();
+  const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const [courseId, setCourseId] = useState('');
   const [roomTab, setRoomTab] = useState('CLASSROOM');
   const [newTitle, setNewTitle] = useState('');
   const [joinId, setJoinId] = useState('');
@@ -74,7 +82,34 @@ export default function VideoClassroom() {
   }, []);
   useEffect(() => { loadSessions(); }, [loadSessions]);
 
-  const room = useVideoRoom({ onClosed: loadSessions });
+  // Set when we came from a study group's page, so leaving the call goes back there.
+  const groupRef = useRef(null);
+  const room = useVideoRoom({
+    onClosed: () => {
+      if (groupRef.current) navigate(`/groups/${groupRef.current}`);
+      else loadSessions();
+    }
+  });
+
+  // Opened with ?session=... : join as soon as the live connection is up.
+  const joining = useRef(null);
+  const wanted = params.get('session');
+  const { join } = room;
+  useEffect(() => {
+    if (!wanted || !connected || joining.current === wanted) return;
+    if (room.session) {
+      toast.info('Leave your current call first.');
+      setParams({}, { replace: true });
+      return;
+    }
+    joining.current = wanted; // React runs effects twice in development
+    groupRef.current = params.get('group');
+    setParams({}, { replace: true });
+    axios.get(`${API_URL}/api/live-sessions`, { withCredentials: true })
+      .then((res) => res.data.find((s) => s.session_id === wanted))
+      .catch(() => null)
+      .then((found) => join(found || { session_id: wanted, title: 'Live Session' }));
+  }, [wanted, connected]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleCreateSession = async (e) => {
     e.preventDefault();
@@ -82,7 +117,7 @@ export default function VideoClassroom() {
     setCreating(true);
     try {
       const roomType = isTeacherOrAdmin && roomTab === 'CLASSROOM' ? 'CLASSROOM' : 'STUDY_ROOM';
-      const res = await axios.post(`${API_URL}/api/live-sessions`, { title: newTitle.trim(), room_type: roomType }, { withCredentials: true });
+      const res = await axios.post(`${API_URL}/api/live-sessions`, { title: newTitle.trim(), room_type: roomType, course_id: courseId || undefined }, { withCredentials: true });
       setNewTitle('');
       await room.join(res.data);
     } catch (err) {
@@ -138,9 +173,9 @@ export default function VideoClassroom() {
             </div>
           </div>
 
-          <div className="grid lg:grid-cols-12 gap-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className={`${showChat ? 'lg:col-span-8' : 'lg:col-span-12'} space-y-4`}>
-              <div className="grid sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <VideoTile
                   stream={room.screenStream || room.localStream} name={`${user?.name} (You)`} muted mirrored
                   videoOn={room.videoOn} audioOn={room.audioOn} sharing={Boolean(room.screenStream)}
@@ -190,8 +225,8 @@ export default function VideoClassroom() {
 
   return (
     <AppLayout
-      title="Live Classrooms & Study Rooms"
-      subtitle="Join teacher-led official classrooms or collaborate in student peer study rooms"
+      title={isTeacher ? 'Live Classrooms' : 'Live Classrooms & Study Rooms'}
+      subtitle={isTeacher ? 'Teach live in your own courses' : 'Join teacher-led classrooms or study together in a student room'}
     >
       <div className="space-y-6">
         <div className="eh-panel p-4 flex flex-col md:flex-row gap-4 items-stretch md:items-center justify-between">
@@ -199,7 +234,7 @@ export default function VideoClassroom() {
             {[
               { id: 'CLASSROOM', label: 'Official Classrooms' },
               { id: 'STUDY_ROOM', label: 'Student Study Rooms' }
-            ].map((t) => (
+            ].filter((t) => !isTeacher || t.id === 'CLASSROOM').map((t) => (
               <button
                 key={t.id}
                 onClick={() => setRoomTab(t.id)}
@@ -236,6 +271,7 @@ export default function VideoClassroom() {
               placeholder={roomTab === 'CLASSROOM' ? 'New classroom title (e.g. Algorithms Lecture 4)...' : 'New study room title (e.g. Exam Prep Group)...'}
               className="eh-input flex-1"
             />
+            <CourseSelect value={courseId} onChange={setCourseId} className="eh-input sm:w-60" />
             <button type="submit" disabled={creating} className="eh-btn-primary px-5 py-2.5 shrink-0">
               <Plus size={16} />
               {creating ? 'Starting...' : roomTab === 'CLASSROOM' ? 'Start Classroom' : 'Create Study Room'}
@@ -243,7 +279,7 @@ export default function VideoClassroom() {
           </form>
         )}
 
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {filteredSessions.length === 0 ? (
             <div className="sm:col-span-2 lg:col-span-3 eh-panel p-12 text-center space-y-2">
               <Video size={28} className="mx-auto text-muted-foreground" />
@@ -257,6 +293,7 @@ export default function VideoClassroom() {
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="eh-badge-emerald">{s.status}</span>
+                    {s.group_name && <span className="eh-badge-slate truncate">{s.group_name}</span>}
                     <span className="text-[11px] text-muted-foreground truncate">{s.session_id}</span>
                   </div>
                   <h3 className="font-heading font-bold text-base">{s.title}</h3>

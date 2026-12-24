@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import AppLayout from '../components/AppLayout';
-import { CheckCircle, XCircle, Trash2, BookOpen, FileText, BarChart3, FileCheck, ExternalLink } from 'lucide-react';
+import { CheckCircle, XCircle, Trash2, BookOpen, FileText, BarChart3, FileCheck, ExternalLink, GraduationCap } from 'lucide-react';
 import { toast } from 'sonner';
 
 const API_URL = process.env.REACT_APP_BACKEND_URL;
@@ -9,6 +9,7 @@ const API_URL = process.env.REACT_APP_BACKEND_URL;
 export default function AdminApprovals() {
   const [courses, setCourses] = useState([]);
   const [lessons, setLessons] = useState([]);
+  const [teachers, setTeachers] = useState([]);
   const [notes, setNotes] = useState([]);
   const [polls, setPolls] = useState([]);
   const [tab, setTab] = useState('COURSES');
@@ -17,14 +18,16 @@ export default function AdminApprovals() {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [cRes, lRes, nRes, pRes] = await Promise.all([
+      const [cRes, lRes, tRes, nRes, pRes] = await Promise.all([
         axios.get(`${API_URL}/api/courses`, { withCredentials: true }),
         axios.get(`${API_URL}/api/content/pending`, { withCredentials: true }),
+        axios.get(`${API_URL}/api/admin/teacher-requests`, { withCredentials: true }),
         axios.get(`${API_URL}/api/notes?public_only=true`, { withCredentials: true }),
         axios.get(`${API_URL}/api/polls`, { withCredentials: true })
       ]);
       setCourses(cRes.data || []);
       setLessons(lRes.data || []);
+      setTeachers(tRes.data || []);
       setNotes(nRes.data || []);
       setPolls(pRes.data || []);
     } catch (err) {
@@ -45,6 +48,16 @@ export default function AdminApprovals() {
       loadAll();
     } catch (err) {
       toast.error('Failed to update course status');
+    }
+  };
+
+  const decideTeacher = async (person, decision) => {
+    try {
+      await axios.patch(`${API_URL}/api/admin/teacher-requests/${person.user_id}`, { decision }, { withCredentials: true });
+      toast.success(decision === 'APPROVED' ? `${person.name} is now a teacher` : 'Request rejected');
+      setTeachers((prev) => prev.filter((t) => t.user_id !== person.user_id));
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to update the request');
     }
   };
 
@@ -94,12 +107,13 @@ export default function AdminApprovals() {
   return (
     <AppLayout
       title="Course Approvals & Content Moderation"
-      subtitle="Review submitted courses and lessons, and moderate public study notes and polls"
+      subtitle="Review teacher requests, courses and lessons, and moderate public study notes and polls"
     >
       <div className="space-y-6">
         <div className="eh-panel p-4 flex flex-wrap gap-2">
           {[
             { id: 'COURSES', label: `Courses (${courses.length})`, icon: BookOpen },
+            { id: 'TEACHERS', label: `Teacher requests (${teachers.length})`, icon: GraduationCap },
             { id: 'LESSONS', label: `Lessons waiting (${lessons.length})`, icon: FileCheck },
             { id: 'NOTES', label: `Public Notes (${notes.length})`, icon: FileText },
             { id: 'POLLS', label: `Polls (${polls.length})`, icon: BarChart3 }
@@ -157,6 +171,22 @@ export default function AdminApprovals() {
                   <button onClick={() => deleteCourse(c.course_id)} className="p-2 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10">
                     <Trash2 size={15} />
                   </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : tab === 'TEACHERS' ? (
+          <div className="space-y-3">
+            {teachers.length === 0 && <div className="eh-panel p-8 text-sm text-muted-foreground">No teacher requests are waiting.</div>}
+            {teachers.map((t) => (
+              <div key={t.user_id} className="eh-panel p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <p className="font-heading font-semibold text-sm">{t.name}</p>
+                  <p className="text-xs text-muted-foreground mt-1 break-words">{t.email} · wants to teach {t.teacher_request.subjects.join(', ')}</p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button onClick={() => decideTeacher(t, 'APPROVED')} className="eh-btn-primary px-3 py-1.5 text-xs"><CheckCircle size={14} /> Approve</button>
+                  <button onClick={() => decideTeacher(t, 'REJECTED')} className="eh-btn-outline px-3 py-1.5 text-xs"><XCircle size={14} /> Reject</button>
                 </div>
               </div>
             ))}

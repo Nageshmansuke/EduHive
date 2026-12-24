@@ -6,7 +6,7 @@ import { validate } from '../middleware/validate.js';
 import { pollListQuerySchema, createPollBodySchema } from '../schemas/validation.js';
 import { awardPoints, POINTS } from '../utils/gamification.js';
 import { parsePagination, applyPaginationHeaders, slicePaginatedDocs } from '../utils/pagination.js';
-import { canAccessPoll, canAccessCourseScope, courseScopeFilter } from '../services/accessService.js';
+import { assertCanCreateIn, canAccessPoll, courseScopeFilter } from '../services/accessService.js';
 import { AppError, asyncHandler } from '../utils/errors.js';
 
 const router = express.Router();
@@ -59,9 +59,7 @@ router.get('/:poll_id', verifyToken, asyncHandler(async (req, res) => {
 
 router.post('/', verifyToken, validate({ body: createPollBodySchema }), asyncHandler(async (req, res) => {
   const { question, options, course_id, duration_minutes } = req.body;
-  if (course_id && !(await canAccessCourseScope(course_id, null, req.user))) {
-    throw new AppError('Not authorized to create a poll for this course', 403);
-  }
+  await assertCanCreateIn({ course_id }, req.user);
   const poll = await Poll.create({
     question,
     options: options.map((text) => ({ option_id: `opt_${crypto.randomUUID().slice(0, 8)}`, text, votes: 0 })),

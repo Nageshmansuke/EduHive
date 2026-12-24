@@ -1,9 +1,17 @@
-import React from 'react';
-import { Navigate } from 'react-router-dom';
+import React, { useEffect } from 'react';
+import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { forgetNextPath, rememberInvite } from '../lib/nextPath';
 
 const ProtectedRoute = ({ children }) => {
   const { isAuthenticated, loading } = useAuth();
+  const location = useLocation();
+
+  useEffect(() => {
+    if (loading) return;
+    if (isAuthenticated) forgetNextPath();
+    else rememberInvite(location);
+  }, [isAuthenticated, loading, location]);
 
   if (loading) {
     return (

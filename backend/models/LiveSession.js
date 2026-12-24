@@ -24,6 +24,10 @@ const liveSessionSchema = new mongoose.Schema({
     type: String,
     default: null
   },
+  // A study group's session: only its members can see or join it.
+  group_id: { type: String, default: null },
+  group_name: String,
+  group_call: { type: Boolean, default: undefined }, // the group's always-open call, not a planned one
   host_id: {
     type: String,
     required: true,
@@ -56,6 +60,13 @@ const liveSessionSchema = new mongoose.Schema({
 liveSessionSchema.index({ status: 1, created_at: -1 });
 liveSessionSchema.index({ course_id: 1, status: 1, created_at: -1 });
 liveSessionSchema.index({ room_type: 1, status: 1, created_at: -1 });
+
+liveSessionSchema.index({ group_id: 1, status: 1 });
+// One open call per group, even if two members press "Start" at the same moment.
+liveSessionSchema.index(
+  { group_id: 1, group_call: 1 },
+  { unique: true, partialFilterExpression: { group_call: true, status: 'ACTIVE' } }
+);
 
 const LiveSession = mongoose.model('LiveSession', liveSessionSchema);
 export default LiveSession;

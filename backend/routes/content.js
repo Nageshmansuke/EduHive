@@ -38,7 +38,7 @@ router.get('/:course_id', verifyToken, async (req, res, next) => {
     const query = { course_id: req.params.course_id };
 
     if (!isOwnerOrAdmin) {
-      if (course.status !== 'APPROVED') {
+      if (course.status !== 'APPROVED' || req.user.role === 'TEACHER') {
         return res.status(403).json({ error: 'Course not available' });
       }
 

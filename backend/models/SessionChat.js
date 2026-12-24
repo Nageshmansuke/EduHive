@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 
 const sessionChatSchema = new mongoose.Schema({
   session_id: { type: String, required: true },
-  session_type: { type: String, enum: ['video', 'whiteboard'], default: 'video' },
+  session_type: { type: String, enum: ['video', 'whiteboard', 'group'], default: 'video' },
   user_id: { type: String, required: true },
   user_name: String,
   user_picture: String,

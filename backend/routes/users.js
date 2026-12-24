@@ -1,7 +1,9 @@
 import express from 'express';
 import fs from 'fs';
 import bcrypt from 'bcrypt';
+import Enrollment from '../models/Enrollment.js';
 import User from '../models/User.js';
+import { getOwnedCourseIds } from '../services/accessService.js';
 import { verifyToken, checkPermission } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { passwordLimiter, uploadLimiter } from '../middleware/rateLimiters.js';
@@ -155,9 +157,15 @@ router.post('/:user_id/add-points', verifyToken, checkPermission('TEACHER', 'ADM
       return res.status(400).json({ error: 'A reason is required for manual point awards' });
     }
 
-    const targetUser = await User.findOne({ user_id: targetUserId }, { _id: 0, user_id: 1 });
+    const targetUser = await User.findOne({ user_id: targetUserId, role: 'STUDENT' }, { _id: 0, user_id: 1 });
     if (!targetUser) {
-      return res.status(404).json({ error: 'User not found' });
+      return res.status(404).json({ error: 'Student not found' });
+    }
+    if (req.user.role === 'TEACHER') {
+      const mine = [...(await getOwnedCourseIds(req.user.user_id))];
+      if (!(await Enrollment.exists({ user_id: targetUserId, course_id: { $in: mine } }))) {
+        return res.status(403).json({ error: 'You can only reward students in your own courses' });
+      }
     }
 
     const result = await awardPoints(targetUserId, points, reason.trim());

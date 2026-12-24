@@ -72,7 +72,7 @@ export default function ProgressTracking() {
       subtitle="Real-time analytics calculated from your completed lessons, quizzes, notes, and streaks"
     >
       <div className="space-y-8">
-        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="eh-panel p-5">
             <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               <span>Lessons Completed</span>
@@ -132,7 +132,7 @@ export default function ProgressTracking() {
         {/* Badges */}
         <div className="eh-panel p-6 space-y-4">
           <h2 className="eh-section-title">Achievements & Badges</h2>
-          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {Object.entries(BADGE_LABELS).map(([id, info]) => {
               const earned = badges.includes(id);
               return (

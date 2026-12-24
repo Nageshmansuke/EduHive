@@ -43,7 +43,7 @@ import '../models/AuditLog.js';
 import '../models/AiCache.js';
 import '../models/AiUsage.js';
 import '../models/FileAttachment.js';
-import '../models/StudyGroup.js';
+import StudyGroup, { newInviteCode } from '../models/StudyGroup.js';
 import '../models/UserSession.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -125,6 +125,8 @@ const seed = async () => {
     people[u.key] = {
       user_id: id('user'), email: u.email, name: u.name, role: u.role, password, bio: u.bio || '',
       institution: u.institution || 'EduHive Demo College', subject_specialty: u.subject_specialty || '',
+      ...(u.subjects ? { subjects: u.subjects } : {}),
+      ...(u.wants_to_teach ? { teacher_request: { status: 'PENDING', subjects: u.wants_to_teach, requested_at: daysAgo(1) } } : {}),
       picture: `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(u.name)}`,
       points: 0, tier: u.role === 'STUDENT' ? 'BRONZE' : null, created_at: daysAgo(70 - i), updated_at: daysAgo(70 - i)
     };
@@ -224,7 +226,7 @@ const seed = async () => {
   });
   const sessions = [
     lecture,
-    live('neha', { title: 'Office hours: web development', room_type: 'CLASSROOM', course_id: null, status: 'ACTIVE', created_at: daysAgo(0, 30) }),
+    live('neha', { title: 'Office hours: web development', room_type: 'CLASSROOM', course_id: courses.webdev.course_id, status: 'ACTIVE', created_at: daysAgo(0, 30) }),
     live('marcus', { title: 'Calculus: chain rule workshop', room_type: 'CLASSROOM', course_id: courses.calculus.course_id, status: 'SCHEDULED', scheduled_for: new Date(START + 2 * DAY), created_at: daysAgo(1) }),
     live('zoe', { title: 'Evening study room', room_type: 'STUDY_ROOM', course_id: null, status: 'ACTIVE', created_at: daysAgo(0, 15) })
   ];
@@ -232,6 +234,37 @@ const seed = async () => {
     session_id: lecture.session_id, session_type: 'video', user_id: people[who].user_id, user_name: people[who].name, user_picture: people[who].picture,
     message, created_at: new Date(lectureStart.getTime() + (5 + i * 2) * 60_000)
   }));
+
+  const groups = demo.GROUPS.map((g) => {
+    const owner = people[g.members[0]];
+    const created = daysAgo(g.daysAgo);
+    const group = {
+      group_id: id('group'), name: g.name, description: g.description, subject: g.subject, creator_id: owner.user_id, creator_name: owner.name, invite_code: newInviteCode(),
+      members: g.members.map((k, i) => ({ user_id: people[k].user_id, user_name: people[k].name, joined_at: new Date(created.getTime() + i * 3_600_000) })), created_at: created, updated_at: daysAgo(1)
+    };
+    g.chat.forEach(([who, message], i) => chat.push({
+      session_id: group.group_id, session_type: 'group', user_id: people[who].user_id, user_name: people[who].name, user_picture: people[who].picture,
+      message, created_at: daysAgo(1, 60 - i * 4)
+    }));
+    if (g.planned) {
+      sessions.push(live(g.planned.by, {
+        title: g.planned.title, room_type: 'STUDY_ROOM', group_id: group.group_id, group_name: g.name, status: 'SCHEDULED',
+        scheduled_for: new Date(START + g.planned.inDays * DAY), created_at: daysAgo(0, 50)
+      }));
+    }
+    if (g.note) {
+      const author = people[g.note.by];
+      const at = daysAgo(1, 40);
+      notes.push({
+        note_id: id('note'), user_id: author.user_id, user_name: author.name, title: g.note.title, content: g.note.content, tags: g.note.tags, version: 1,
+        course_id: null, group_id: group.group_id, is_public: false, file_type: 'TEXT', created_at: at, updated_at: at
+      });
+      progress[g.note.by].notes_created += 1;
+      activeDays[g.note.by].push(at);
+      earn(g.note.by, POINTS.NOTE_CREATED, at);
+    }
+    return group;
+  });
 
   // A real drawing: the tree from DSA lesson 2.
   const nodes = [[8, 600, 90], [3, 400, 230], [10, 800, 230], [1, 290, 370], [6, 510, 370], [14, 910, 370]];
@@ -250,6 +283,10 @@ const seed = async () => {
     session_id: id('wb'), name: 'Binary search tree example', created_by: people.ava.user_id, creator_name: people.ava.name, course_id: courses.dsa.course_id,
     participants: [['ava', true], ['liam', true], ['zoe', false]].map(([k, can_draw]) => ({ user_id: people[k].user_id, name: people[k].name, can_draw, joined_at: lectureStart })),
     is_active: true, actions: strokes, actions_updated_at: lectureStart, created_at: lectureStart
+  }, {
+    session_id: id('wb'), name: 'Tree rotation cases', created_by: people.aarav.user_id, creator_name: people.aarav.name, course_id: null, group_id: groups[0].group_id,
+    participants: [{ user_id: people.aarav.user_id, name: people.aarav.name, can_draw: true, joined_at: daysAgo(1) }],
+    is_active: true, actions: strokes.map((s) => ({ ...s, id: `g_${s.id}` })), actions_updated_at: daysAgo(1), created_at: daysAgo(1)
   }];
 
   const aiSession = `chat_${people.liam.user_id}_demo`;
@@ -287,6 +324,7 @@ const seed = async () => {
   await Course.insertMany(Object.values(courses));
   await Content.insertMany(contents);
   await Enrollment.insertMany(enrollments);
+  await StudyGroup.insertMany(groups);
   await StudyNote.insertMany(notes);
   await NoteCollaboration.insertMany(shares);
   await Poll.insertMany(polls);
@@ -304,8 +342,8 @@ const seed = async () => {
 
 /** Read everything back and check that it is consistent. Returns a list of problems. */
 export const verifyIntegrity = async () => {
-  const [users, courses, contents, enrollments, polls, notes, shares, progress, board, sessions, chat] = await Promise.all(
-    [User, Course, Content, Enrollment, Poll, StudyNote, NoteCollaboration, UserProgress, LeaderboardEntry, LiveSession, SessionChat].map((M) => M.find().lean())
+  const [users, courses, contents, enrollments, polls, notes, shares, progress, board, sessions, chat, groups] = await Promise.all(
+    [User, Course, Content, Enrollment, Poll, StudyNote, NoteCollaboration, UserProgress, LeaderboardEntry, LiveSession, SessionChat, StudyGroup].map((M) => M.find().lean())
   );
   const problems = [];
   const check = (ok, message) => { if (!ok) problems.push(message); };
@@ -330,7 +368,12 @@ export const verifyIntegrity = async () => {
     check(p.notes_created === notes.filter((n) => n.user_id === p.user_id).length, 'note count is wrong');
   }
   for (const s of shares) check(notes.some((n) => n.note_id === s.note_id) && userById.has(s.shared_with), 'dangling note share');
-  for (const m of chat) check(sessions.some((s) => s.session_id === m.session_id) && userById.has(m.user_id), 'dangling chat message');
+  for (const m of chat) check((sessions.some((s) => s.session_id === m.session_id) || groups.some((g) => g.group_id === m.session_id && g.members.some((x) => x.user_id === m.user_id))) && userById.has(m.user_id), 'dangling chat message');
+  for (const g of groups) check(g.members.length <= 8 && g.members.some((m) => m.user_id === g.creator_id) && g.members.every((m) => userById.get(m.user_id)?.role === 'STUDENT'), `study group "${g.name}" has wrong members`);
+  for (const c of courses) {
+    const { subjects } = userById.get(c.instructor_id) || {};
+    check(!subjects?.length || subjects.includes(c.category), `course "${c.title}" is outside its teacher's subjects`);
+  }
   for (const b of board) {
     check(userById.get(b.user_id)?.points === b.points, `points differ between profile and leaderboard for ${b.name}`);
     check(b.weekly_points <= b.points && b.monthly_points <= b.points, `period points exceed the total for ${b.name}`);

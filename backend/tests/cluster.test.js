@@ -47,8 +47,8 @@ test('logout on A is honoured by B at once, despite B having cached the session'
 });
 
 test('a video room spans instances: simultaneous join, signalling, end', { skip }, async () => {
-  const id = (await call(A.base, 'POST', '/api/live-sessions', { token: T.t1, body: { title: 'x' } })).body.session_id;
-  const [a, b] = [await openSocket(A.base, T.t1), await openSocket(B.base, T.t2)];
+  const id = (await call(A.base, 'POST', '/api/live-sessions', { token: T.s1, body: { title: 'x' } })).body.session_id;
+  const [a, b] = [await openSocket(A.base, T.s1), await openSocket(B.base, T.s2)];
   const [ja, jb] = await Promise.all([join(a, id), join(b, id)]);
   assert.equal(Math.max(ja.participants.length, jb.participants.length), 2);
   const offer = next(b, 'receive_offer');
@@ -86,14 +86,14 @@ test('rate limits are shared: attempts on A count on B', { skip }, async () => {
 });
 
 test('killing A leaves no ghost participants for people joining through B', { skip }, async () => {
-  const id = (await call(B.base, 'POST', '/api/live-sessions', { token: T.t1, body: { title: 'ghost' } })).body.session_id;
+  const id = (await call(B.base, 'POST', '/api/live-sessions', { token: T.t1, body: { title: 'ghost', course_id: 'c1' } })).body.session_id;
   const a = await openSocket(A.base, T.t1);
   await join(a, id);
   A.child.kill('SIGKILL');
   await wait(300);
-  const b = await openSocket(B.base, T.t2);
+  const b = await openSocket(B.base, T.s1);
   const j = await join(b, id);
-  assert.deepEqual(j.participants.map((p) => p.user_id), ['t2']);
+  assert.deepEqual(j.participants.map((p) => p.user_id), ['s1']);
   b.close();
 });
 

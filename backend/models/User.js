@@ -59,6 +59,18 @@ const userSchema = new mongoose.Schema({
     type: String,
     default: ''
   },
+  // Subjects a teacher may teach, set when an admin approves them.
+  subjects: { type: [String], default: undefined },
+  // Someone who registered as a teacher is a student until an admin approves this.
+  teacher_request: {
+    type: new mongoose.Schema({
+      status: { type: String, enum: ['PENDING', 'APPROVED', 'REJECTED'] },
+      subjects: [String],
+      requested_at: Date,
+      decided_at: Date
+    }, { _id: false }),
+    default: undefined
+  },
   subject_specialty: {
     type: String,
     default: ''
@@ -104,6 +116,7 @@ userSchema.methods.updateTier = function() {
 
 userSchema.index({ role: 1, user_id: 1 });
 userSchema.index({ created_at: -1 });
+userSchema.index({ 'teacher_request.status': 1, 'teacher_request.requested_at': 1 });
 
 const User = mongoose.model('User', userSchema);
 export default User;

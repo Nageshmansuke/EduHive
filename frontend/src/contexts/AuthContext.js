@@ -1,11 +1,14 @@
-import React, { createContext, useState, useContext, useCallback, useEffect } from 'react';
+import React, { createContext, useState, useContext, useCallback, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
+import { toast } from 'sonner';
+import { nextPath } from '../lib/nextPath';
 import { setAuthToken, clearAuthToken } from '../lib/authToken';
 
 const AuthContext = createContext();
 
 const API_URL = process.env.REACT_APP_BACKEND_URL;
+const SLOW_START_MS = 3000;
 
 export const useAuth = () => {
   const context = useContext(AuthContext);
@@ -22,18 +25,31 @@ export const AuthProvider = ({ children }) => {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [error, setError] = useState(null);
 
+  // Goes up with every sign-in. A slow "who am I?" reply that was asked before
+  // a sign-in must not undo it.
+  const signIns = useRef(0);
+
   const checkAuth = useCallback(async () => {
+    const askedAt = signIns.current;
+    // A sleeping free-tier server can take a minute to answer its first request.
+    const slow = setTimeout(() => {
+      toast.loading('Waking up the server. The first visit can take up to a minute.', { id: 'server-wake' });
+    }, SLOW_START_MS);
     try {
       const response = await axios.get(`${API_URL}/api/auth/me`, {
         withCredentials: true
       });
+      if (askedAt !== signIns.current) return;
       setUser(response.data);
       setIsAuthenticated(true);
     } catch (error) {
+      if (askedAt !== signIns.current) return;
       clearAuthToken();
       setUser(null);
       setIsAuthenticated(false);
     } finally {
+      clearTimeout(slow);
+      toast.dismiss('server-wake');
       setLoading(false);
     }
   }, []);
@@ -42,44 +58,49 @@ export const AuthProvider = ({ children }) => {
     checkAuth();
   }, [checkAuth]);
 
-  const handleRegister = async (email, password, name) => {
+  const handleRegister = async (details) => {
     setError(null);
     try {
       const response = await axios.post(
         `${API_URL}/api/auth/register`,
-        { email, password, name },
+        details,
         { withCredentials: true }
       );
 
       if (response.data?.token) {
         setAuthToken(response.data.token);
       }
+      signIns.current += 1;
       setUser(response.data.user);
       setIsAuthenticated(true);
-      navigate('/dashboard', { replace: true });
+      setLoading(false);
+      navigate(nextPath(), { replace: true });
       return response.data;
     } catch (error) {
-      const errorMessage = error.response?.data?.error || 'Registration failed';
+      const { error: message, details: reasons } = error.response?.data || {};
+      const errorMessage = reasons?.[0]?.replace(/^\w+: /, '') || message || 'Registration failed';
       setError(errorMessage);
       throw new Error(errorMessage);
     }
   };
 
-  const handleLogin = async (email, password) => {
+  const handleLogin = async (email, password, role) => {
     setError(null);
     try {
       const response = await axios.post(
         `${API_URL}/api/auth/login`,
-        { email, password },
+        { email, password, role },
         { withCredentials: true }
       );
 
       if (response.data?.token) {
         setAuthToken(response.data.token);
       }
+      signIns.current += 1;
       setUser(response.data.user);
       setIsAuthenticated(true);
-      navigate('/dashboard', { replace: true });
+      setLoading(false);
+      navigate(nextPath(), { replace: true });
       return response.data;
     } catch (error) {
       const errorMessage = error.response?.data?.error || 'Login failed';

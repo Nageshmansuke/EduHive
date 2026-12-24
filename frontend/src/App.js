@@ -27,6 +27,8 @@ const ProgressTracking = lazy(() => import('./pages/ProgressTracking'));
 const AdminUsers = lazy(() => import('./pages/AdminUsers'));
 const AdminAnalytics = lazy(() => import('./pages/AdminAnalytics'));
 const SummaryPanel = lazy(() => import('./pages/SummaryPanel'));
+const StudyGroups = lazy(() => import('./pages/StudyGroups'));
+const StudyGroup = lazy(() => import('./pages/StudyGroup'));
 const About = lazy(() => import('./pages/About'));
 const Profile = lazy(() => import('./pages/Profile'));
 
@@ -45,7 +47,9 @@ function AppRouter() {
         <Route path="/" element={<Landing />} />
         <Route path="/about" element={<About />} />
         <Route path="/dashboard" element={page(<Dashboard />)} />
-        <Route path="/courses" element={page(<Courses />)} />
+        <Route path="/groups" element={page(<StudyGroups />)} />
+        <Route path="/groups/:group_id" element={page(<StudyGroup />)} />
+        <Route path="/courses" element={page(<Courses />, ['STUDENT', 'ADMIN'])} />
         <Route path="/courses/:course_id" element={page(<CourseDetail />)} />
         <Route path="/leaderboard" element={page(<Leaderboard />, ['STUDENT', 'ADMIN'])} />
         <Route path="/polls" element={page(<Polls />)} />

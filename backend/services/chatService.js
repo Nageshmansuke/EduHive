@@ -2,7 +2,8 @@ import mongoose from 'mongoose';
 import SessionChat from '../models/SessionChat.js';
 import WhiteboardSession from '../models/WhiteboardSession.js';
 import LiveSession from '../models/LiveSession.js';
-import { canAccessCourseScope } from './accessService.js';
+import StudyGroup from '../models/StudyGroup.js';
+import { canAccessScope } from './accessService.js';
 import { cached } from '../utils/cache.js';
 import { AppError } from '../utils/errors.js';
 
@@ -11,17 +12,21 @@ export const roomTag = (sessionId) => `room:${sessionId}`;
 /** What is this session, who owns it, is it still open? Cached: every message sent needs the answer. */
 export const getSessionMeta = (sessionId) =>
   cached(`room:${sessionId}`, { ttlMs: 30_000, tags: [roomTag(sessionId)] }, async () => {
+    if (sessionId.startsWith('group_')) {
+      const group = await StudyGroup.findOne({ group_id: sessionId }, { _id: 0, creator_id: 1 }).lean();
+      return group && { kind: 'group', group_id: sessionId, owner_id: group.creator_id, open: true };
+    }
     const [live, board] = await Promise.all([
-      LiveSession.findOne({ session_id: sessionId }, { _id: 0, title: 1, status: 1, room_type: 1, course_id: 1, host_id: 1, host_role: 1, started_at: 1 }).lean(),
-      WhiteboardSession.findOne({ session_id: sessionId }, { _id: 0, course_id: 1, created_by: 1, is_active: 1 }).lean()
+      LiveSession.findOne({ session_id: sessionId }, { _id: 0, title: 1, status: 1, room_type: 1, course_id: 1, group_id: 1, host_id: 1, host_role: 1, started_at: 1 }).lean(),
+      WhiteboardSession.findOne({ session_id: sessionId }, { _id: 0, course_id: 1, group_id: 1, created_by: 1, is_active: 1 }).lean()
     ]);
     if (live) {
       return {
-        kind: 'video', owner_id: live.host_id, host_role: live.host_role, course_id: live.course_id,
+        kind: 'video', owner_id: live.host_id, host_role: live.host_role, course_id: live.course_id, group_id: live.group_id,
         room_type: live.room_type, status: live.status, started: Boolean(live.started_at), open: live.status !== 'ENDED'
       };
     }
-    if (board) return { kind: 'whiteboard', owner_id: board.created_by, course_id: board.course_id, open: board.is_active };
+    if (board) return { kind: 'whiteboard', owner_id: board.created_by, course_id: board.course_id, group_id: board.group_id, open: board.is_active };
     return null;
   });
 
@@ -29,7 +34,7 @@ export const getSessionMeta = (sessionId) =>
 export const authorizeChat = async (sessionId, user, { requireOpen = false } = {}) => {
   const meta = await getSessionMeta(sessionId);
   if (!meta) throw new AppError('Session not found', 404);
-  if (!(await canAccessCourseScope(meta.course_id, meta.owner_id, user))) {
+  if (!(await canAccessScope(meta, user))) {
     throw new AppError('Not authorized to access this session chat', 403);
   }
   if (requireOpen && !meta.open) throw new AppError('This session has ended', 400);

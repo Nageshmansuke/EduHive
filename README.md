@@ -1,6 +1,6 @@
 # EduHive
 
-A collaborative learning platform where students, teachers and admins share courses, meet in live video classrooms, chat, draw together and study with an AI tutor.
+**Online group study for students who live far apart.** Friends create a group, share one invite link, and study together with video calls, chat, a shared whiteboard and group notes. Teachers add courses and live classes, and an AI tutor helps when everyone is stuck.
 
 **Built with:** React 19, Tailwind CSS, Node.js, Express, Socket.IO, WebRTC, MongoDB, Google Gemini and optional Redis.
 
@@ -8,13 +8,15 @@ A collaborative learning platform where students, teachers and admins share cour
 
 | Area | What it does |
 |---|---|
+| Group study | Private groups of up to 8 students: invite link, group call, chat, planned sessions, whiteboards and notes that everyone can edit |
 | Courses | Teachers create courses and upload videos, PDFs and text lessons. Admins approve them. Students enroll and track progress. |
 | Live classroom | Video calls for up to 8 people with screen sharing, mute controls and chat |
 | Real-time tools | Chat, live polls and a shared whiteboard |
 | Study notes | Share notes to view or edit. If two people edit at once, neither loses text. |
 | AI tutor | Chat, PDF summaries and saved study sheets, powered by Gemini |
 | Motivation | Points and leaderboards |
-| Admin | User roles, approvals and analytics |
+| Roles | Separate sign-in and registration for students, teachers and admins |
+| Admin | Approves teachers, courses and lessons, manages users, and sees analytics |
 
 ## Architecture
 
@@ -62,7 +64,9 @@ These are lab results from k6 on a 2-core machine, with a warm cache and a simul
 
 - Passwords are hashed with bcrypt. Login sessions can be revoked, and only a hash of each token is stored.
 - Login cookies are `httpOnly`, and changes made with them need a CSRF token.
-- Every request is checked for role and for access to that specific course, note or room.
+- Every request is checked for role and for access to that specific course, group, note or room.
+- Nobody can give themselves power: an admin approves each teacher, and admin registration needs a secret code.
+- Teachers can only reach their own subjects, courses and students. Study groups are invisible to anyone who is not a member.
 - Input is validated with Zod, and uploads are checked by content as well as by name.
 - Logins, API requests and socket events are rate limited.
 
@@ -107,6 +111,7 @@ Open `http://localhost:3000`.
 | `CORS_ORIGINS` | Yes | Address of the frontend |
 | `NODE_ENV` | In production | Set to `production` |
 | `GEMINI_API_KEY` | For AI | Turns on the AI features |
+| `ADMIN_SIGNUP_CODE` | To register admins | Secret code of at least 16 characters. Empty means admin registration is off. |
 | `REDIS_URL` | For several instances | Shares live state between servers |
 | `WEBRTC_TURN_URLS` | Recommended | Video relay for strict networks |
 
@@ -128,11 +133,11 @@ npm run seed -- --confirm <DB_NAME>   # back up, clear, load and check
 | Teacher | `ava.chen@eduhive.dev` |
 | Admin | `priya.admin@eduhive.dev` |
 
-The password for all demo accounts is `Demo@12345`. Everyone uses the same sign-in form, and the account decides which workspace opens. To show one-click Student, Teacher and Admin buttons on it, add `REACT_APP_DEMO_LOGIN=true` to `frontend/.env` and restart the frontend. Leave this off on a live site.
+The password for all demo accounts is `Demo@12345`. Choose the matching role on the sign-in form. To show a button that fills in the demo account, add `REACT_APP_DEMO_LOGIN=true` to `frontend/.env` and restart the frontend. Leave this off on a live site.
 
 ## Tests
 
-The 50 automated tests start real servers and cover permissions, chat, calls, uploads and AI limits. They need a local MongoDB. Redis is optional, and the multi-server tests are skipped without it.
+The 58 automated tests start real servers and cover permissions, study groups, chat, calls, uploads and AI limits. They need a local MongoDB. Redis is optional, and the multi-server tests are skipped without it.
 
 ```bash
 docker run -d -p 127.0.0.1:27017:27017 mongo:7
@@ -156,7 +161,7 @@ To run several backend instances, set `REDIS_URL`, turn on sticky sessions and g
 ```
 backend/
   routes/       REST endpoints
-  services/     Business logic: access, sessions, chat, rooms, AI
+  services/     Business logic: access, study groups, chat, rooms, AI
   sockets/      Real-time events
   models/       Database schemas
   middleware/   Login, rate limits, uploads, errors

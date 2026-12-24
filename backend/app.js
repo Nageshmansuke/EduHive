@@ -34,6 +34,7 @@ import sessionChatRoutes from './routes/sessionChat.js';
 import notesRoutes from './routes/notes.js';
 import adminRoutes from './routes/admin.js';
 import progressRoutes from './routes/progress.js';
+import studyGroupRoutes from './routes/studyGroups.js';
 import liveSessionRoutes from './routes/liveSessions.js';
 
 dotenv.config();
@@ -186,6 +187,7 @@ app.use('/api/session-chat', sessionChatRoutes);
 app.use('/api/notes', notesRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/progress', progressRoutes);
+app.use('/api/study-groups', studyGroupRoutes);
 app.use('/api/live-sessions', liveSessionRoutes);
 
 app.use(notFoundHandler);

@@ -153,7 +153,7 @@ export default function CourseDetail() {
       <AppLayout title="Course Not Found">
         <div className="eh-panel p-10 text-center space-y-3">
           <p className="text-muted-foreground">This course is unavailable or does not exist.</p>
-          <Link to="/courses" className="eh-btn-outline px-4 py-2 inline-flex">Back to Courses</Link>
+          <Link to={user?.role === 'TEACHER' ? '/teacher/courses' : '/courses'} className="eh-btn-outline px-4 py-2 inline-flex">Back to Courses</Link>
         </div>
       </AppLayout>
     );
@@ -162,7 +162,7 @@ export default function CourseDetail() {
   return (
     <AppLayout title={course.title} subtitle={`Taught by ${course.instructor_name} · ${course.category}`}>
       <div className="space-y-6">
-        <Link to="/courses" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">
+        <Link to={user?.role === 'TEACHER' ? '/teacher/courses' : '/courses'} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">
           <ArrowLeft size={15} /> Back to courses
         </Link>
 
@@ -215,7 +215,7 @@ export default function CourseDetail() {
         {showUpload && canManage && (
           <form onSubmit={handleUploadContent} className="eh-panel p-6 space-y-4">
             <h3 className="eh-section-title">Upload Lesson Material</h3>
-            <div className="grid sm:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
                   Lesson Title

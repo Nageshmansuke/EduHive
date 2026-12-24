@@ -5,8 +5,9 @@ import WhiteboardSession from '../models/WhiteboardSession.js';
 import { verifyToken } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { createWhiteboardBodySchema } from '../schemas/validation.js';
-import { canAccessCourseScope, courseScopeFilter } from '../services/accessService.js';
+import { assertCanCreateIn, canAccessScope, courseScopeFilter } from '../services/accessService.js';
 import { roomTag } from '../services/chatService.js';
+import { notifyGroup } from '../services/groupService.js';
 import { invalidateTags } from '../utils/cache.js';
 import { snapshotsDir, unlinkUploadIfUnused } from '../middleware/upload.js';
 import {
@@ -44,7 +45,7 @@ router.get('/:session_id', verifyToken, async (req, res, next) => {
     const session = await WhiteboardSession.findOne({ session_id: req.params.session_id }, { _id: 0 });
     if (!session) return res.status(404).json({ error: 'Session not found' });
 
-    if (!(await canAccessCourseScope(session.course_id, session.created_by, req.user))) {
+    if (!(await canAccessScope({ course_id: session.course_id, group_id: session.group_id, owner_id: session.created_by }, req.user))) {
       return res.status(403).json({ error: 'Not authorized to access this whiteboard' });
     }
 
@@ -58,15 +59,14 @@ router.get('/:session_id', verifyToken, async (req, res, next) => {
 // Creator becomes the owner/host with draw authority.
 router.post('/', verifyToken, validate({ body: createWhiteboardBodySchema }), async (req, res, next) => {
   try {
-    const { name, course_id } = req.body;
-    if (course_id && !(await canAccessCourseScope(course_id, null, req.user))) {
-      return res.status(403).json({ error: 'Not authorized to open a whiteboard for this course' });
-    }
+    const { name, course_id, group_id } = req.body;
+    await assertCanCreateIn({ course_id, group_id }, req.user);
     const session = new WhiteboardSession({
       name,
       created_by: req.user.user_id,
       creator_name: req.user.name,
       course_id: course_id || null,
+      group_id: group_id || null,
       actions: [],
       participants: [{
         user_id: req.user.user_id,
@@ -75,6 +75,7 @@ router.post('/', verifyToken, validate({ body: createWhiteboardBodySchema }), as
       }]
     });
     await session.save();
+    if (group_id) notifyGroup(req.io, group_id, 'whiteboards');
     const { _id, actions, ...saved } = session.toObject();
     return res.status(201).json(saved);
   } catch (error) {
@@ -95,6 +96,9 @@ router.put('/:session_id/actions', verifyToken, async (req, res, next) => {
 
     const session = await WhiteboardSession.findOne({ session_id: req.params.session_id });
     if (!session) return res.status(404).json({ error: 'Session not found' });
+    if (session.group_id && !(await canAccessScope({ group_id: session.group_id }, req.user))) {
+      return res.status(403).json({ error: 'You are not a member of this study group' });
+    }
     if (!session.is_active) return res.status(400).json({ error: 'Whiteboard is closed' });
     if (!canEditBoard(session, req.user)) {
       return res.status(403).json({ error: 'No editing authority on this whiteboard' });

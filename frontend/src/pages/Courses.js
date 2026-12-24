@@ -162,7 +162,7 @@ export default function Courses() {
 
         {/* Grid */}
         {loading ? (
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
             {[1, 2, 3].map((i) => (
               <div key={i} className="eh-panel h-72 animate-pulse bg-muted/40" />
             ))}
@@ -183,7 +183,7 @@ export default function Courses() {
             <p className="text-sm text-muted-foreground">Try adjusting your search or category filter.</p>
           </div>
         ) : (
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
             {filtered.map((course) => (
               <div key={course.course_id} className="eh-panel overflow-hidden flex flex-col justify-between group hover:border-foreground/30 transition-colors">
                 <div>

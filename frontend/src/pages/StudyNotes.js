@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useCallback, useState, useEffect, useMemo } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import { useAuth } from '../contexts/AuthContext';
 import AppLayout from '../components/AppLayout';
@@ -13,7 +14,8 @@ import {
   Edit3,
   Upload,
   ExternalLink,
-  Share2
+  Share2,
+  Users
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -34,6 +36,8 @@ const mergeUniqueById = (existing, incoming, key) => {
 
 export default function StudyNotes() {
   const { user } = useAuth();
+  const [params] = useSearchParams();
+  const groupId = params.get('group'); // set when opened from a study group's page
   const [notes, setNotes] = useState([]);
   const [sharedNotes, setSharedNotes] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -58,13 +62,13 @@ export default function StudyNotes() {
   const [shareEmail, setShareEmail] = useState('');
   const [sharePermission, setSharePermission] = useState('VIEW');
 
-  const loadNotes = async (targetPage = 1, append = false) => {
+  const loadNotes = useCallback(async (targetPage = 1, append = false) => {
     if (append) setLoadingMore(true);
     else setLoading(true);
     setError(null);
     try {
       const notesPromise = axios.get(`${API_URL}/api/notes`, {
-        params: { page: targetPage, limit: PAGE_SIZE },
+        params: { page: targetPage, limit: PAGE_SIZE, ...(groupId ? { group_id: groupId } : {}) },
         withCredentials: true
       });
       const sharedPromise = append
@@ -89,14 +93,14 @@ export default function StudyNotes() {
       setLoading(false);
       setLoadingMore(false);
     }
-  };
+  }, [groupId]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
       loadNotes(1, false);
     }, search ? 250 : 0);
     return () => clearTimeout(timer);
-  }, [tab, search]);
+  }, [tab, search, loadNotes]);
 
   const displayedNotes = useMemo(() => {
     let base = notes;
@@ -152,6 +156,7 @@ export default function StudyNotes() {
         const fd = new FormData();
         fd.append('title', title);
         fd.append('is_public', String(isPublic));
+        if (groupId) fd.append('group_id', groupId);
         fd.append('file', file);
         const res = await axios.post(`${API_URL}/api/notes/upload`, fd, {
           withCredentials: true
@@ -162,7 +167,7 @@ export default function StudyNotes() {
       } else {
         const res = await axios.post(
           `${API_URL}/api/notes`,
-          { title, content, tags, is_public: isPublic },
+          { title, content, tags, is_public: isPublic, group_id: groupId || undefined },
           { withCredentials: true }
         );
         setNotes((prev) => [res.data, ...prev]);
@@ -237,13 +242,14 @@ export default function StudyNotes() {
 
   return (
     <AppLayout
-      title={user?.role === 'TEACHER' ? 'Teacher Notes' : 'Study Notes'}
-      subtitle="Create private notes, collaborate with peers, or publish to the community"
+      title={groupId ? 'Group Notes' : user?.role === 'TEACHER' ? 'Teacher Notes' : 'Study Notes'}
+      subtitle={groupId ? 'Every member of the group can read and edit these notes' : 'Create private notes, collaborate with peers, or publish to the community'}
     >
       <div className="space-y-6">
         <div className="eh-panel p-4 flex flex-col md:flex-row gap-4 items-stretch md:items-center justify-between">
           <div className="flex flex-wrap items-center gap-2">
-            {[
+            {groupId && <Link to={`/groups/${groupId}`} className="eh-btn-outline px-3.5 py-1.5 text-xs">Back to group</Link>}
+            {!groupId && [
               { id: 'ALL', label: 'All Notes' },
               { id: 'MINE', label: 'My Notes' },
               { id: 'PUBLIC', label: 'Public Community' },
@@ -281,7 +287,7 @@ export default function StudyNotes() {
         </div>
 
         {loading ? (
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
             {[1, 2, 3].map((i) => (
               <div key={i} className="eh-panel h-48 animate-pulse bg-muted/40" />
             ))}
@@ -302,18 +308,18 @@ export default function StudyNotes() {
             <p className="text-sm text-muted-foreground">Create a private note or share study material with others.</p>
           </div>
         ) : (
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
             {displayedNotes.map((note) => {
               const isOwner = note.user_id === user?.user_id || user?.role === 'ADMIN';
-              const canEdit = isOwner || note.my_permission === 'EDIT';
+              const canEdit = isOwner || note.group_id || note.my_permission === 'EDIT';
               const fileHref = note.file_url?.startsWith('http') ? note.file_url : `${API_URL}${note.file_url}`;
               return (
                 <div key={note.note_id} className="eh-panel p-5 flex flex-col justify-between gap-4">
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className={note.is_public ? 'eh-badge-emerald' : 'eh-badge-slate'}>
-                        {note.is_public ? <Globe size={11} /> : <Lock size={11} />}
-                        {note.is_public ? 'Public' : 'Private'}
+                        {note.is_public ? <Globe size={11} /> : note.group_id ? <Users size={11} /> : <Lock size={11} />}
+                        {note.is_public ? 'Public' : note.group_id ? 'Group' : 'Private'}
                       </span>
                       <span className="text-[11px] text-muted-foreground">{note.file_type || 'TEXT'}</span>
                     </div>

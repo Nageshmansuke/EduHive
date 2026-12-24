@@ -31,6 +31,7 @@ export default function Dashboard() {
   const [data, setData] = useState({
     courses: [],
     enrolledCourses: [],
+    groups: [],
     liveSessions: [],
     notes: [],
     progress: null,
@@ -70,19 +71,21 @@ export default function Dashboard() {
             polls: pollsRes.data || []
           }));
         } else {
-          const [coursesRes, enrolledRes, sessionsRes, notesRes, progressRes, lbRes] = await Promise.all([
+          const [coursesRes, enrolledRes, sessionsRes, notesRes, progressRes, lbRes, groupsRes] = await Promise.all([
             axios.get(`${API_URL}/api/courses`, { withCredentials: true }),
             axios.get(`${API_URL}/api/courses/enrolled/mine`, { withCredentials: true }),
             axios.get(`${API_URL}/api/live-sessions`, { withCredentials: true }),
             axios.get(`${API_URL}/api/notes`, { withCredentials: true }),
             axios.get(`${API_URL}/api/progress/user/${user.user_id}`, { withCredentials: true }),
-            axios.get(`${API_URL}/api/leaderboard/overall`, { withCredentials: true })
+            axios.get(`${API_URL}/api/leaderboard/overall`, { withCredentials: true }),
+            axios.get(`${API_URL}/api/study-groups`, { withCredentials: true }).catch(() => ({ data: [] }))
           ]);
           const rankIdx = (lbRes.data || []).findIndex((e) => e.user_id === user.user_id);
           setData((prev) => ({
             ...prev,
             courses: coursesRes.data || [],
             enrolledCourses: enrolledRes.data || [],
+            groups: groupsRes.data || [],
             liveSessions: sessionsRes.data || [],
             notes: notesRes.data || [],
             progress: progressRes.data,
@@ -104,7 +107,7 @@ export default function Dashboard() {
   if (loading) {
     return (
       <AppLayout title="Dashboard" subtitle="Loading your workspace...">
-        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {[1, 2, 3, 4].map((i) => (
             <div key={i} className="eh-panel p-6 h-28 animate-pulse bg-muted/50" />
           ))}
@@ -122,7 +125,7 @@ export default function Dashboard() {
         subtitle="Platform administration, approvals, and system oversight"
       >
         <div className="space-y-8">
-          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="eh-panel p-5">
               <div className="flex items-center justify-between text-muted-foreground text-xs font-semibold uppercase tracking-wider">
                 <span>Total Students</span>
@@ -159,7 +162,7 @@ export default function Dashboard() {
             </div>
           </div>
 
-          <div className="grid lg:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className="lg:col-span-2 eh-panel p-6 space-y-4">
               <div className="flex items-center justify-between">
                 <h2 className="eh-section-title">Recent Registrations</h2>
@@ -228,7 +231,7 @@ export default function Dashboard() {
         subtitle="Your courses, live classrooms, teaching notes, and polls"
       >
         <div className="space-y-8">
-          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="eh-panel p-5">
               <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 <span>My Courses</span>
@@ -265,7 +268,7 @@ export default function Dashboard() {
             </div>
           </div>
 
-          <div className="grid lg:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className="lg:col-span-2 eh-panel p-6 space-y-4">
               <div className="flex items-center justify-between">
                 <h2 className="eh-section-title">My Courses</h2>
@@ -354,8 +357,31 @@ export default function Dashboard() {
       subtitle="Your enrolled courses, live sessions, study notes, and learning progress"
     >
       <div className="space-y-8">
+        {/* Group study: the main reason to be here */}
+        <section className="eh-panel p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="eh-section-title">Study with your friends</h2>
+              <p className="text-sm text-muted-foreground mt-1">Call, chat, draw and share notes together, even when you live far apart.</p>
+            </div>
+            <Link to="/groups" className="eh-btn-primary px-4 py-2 shrink-0"><Users size={16} /> {data.groups.length ? 'All groups' : 'Start a group'}</Link>
+          </div>
+          {data.groups.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {data.groups.slice(0, 3).map((g) => (
+                <Link key={g.group_id} to={`/groups/${g.group_id}`} className="p-4 rounded-xl border border-border hover:border-foreground/30 transition-colors">
+                  <p className="text-sm font-semibold truncate">{g.name}</p>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    {g.members.length} members{g.in_call > 0 && <span className="text-emerald-600 dark:text-emerald-400 font-semibold"> · {g.in_call} in a call now</span>}
+                  </p>
+                </Link>
+              ))}
+            </div>
+          )}
+        </section>
+
         {/* Top Metrics */}
-        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="eh-panel p-5">
             <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               <span>Enrolled Courses</span>
@@ -397,7 +423,7 @@ export default function Dashboard() {
         </div>
 
         {/* Main Grid */}
-        <div className="grid lg:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-6">
             {/* Enrolled & Available Courses */}
             <div className="eh-panel p-6 space-y-4">
@@ -410,7 +436,7 @@ export default function Dashboard() {
                 </Link>
               </div>
               {(data.enrolledCourses.length ? data.enrolledCourses : data.courses).length ? (
-                <div className="grid sm:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   {(data.enrolledCourses.length ? data.enrolledCourses : data.courses).slice(0, 4).map((course) => (
                     <Link
                       key={course.course_id}
@@ -437,7 +463,7 @@ export default function Dashboard() {
             </div>
 
             {/* Live Classes & Study Notes */}
-            <div className="grid sm:grid-cols-2 gap-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
               <div className="eh-panel p-6 space-y-3">
                 <div className="flex items-center justify-between">
                   <h2 className="eh-section-title">Live Sessions</h2>

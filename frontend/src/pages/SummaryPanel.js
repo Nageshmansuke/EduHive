@@ -156,7 +156,7 @@ export default function SummaryPanel() {
           </div>
         )}
 
-        <div className="grid lg:grid-cols-12 gap-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Input Panel */}
           <form onSubmit={handleGenerate} className="lg:col-span-5 eh-panel p-6 space-y-5 h-fit">
             <div className="flex gap-2">
@@ -277,7 +277,7 @@ export default function SummaryPanel() {
           {savedSummaries.length === 0 ? (
             <p className="text-sm text-muted-foreground">No saved revision sheets yet.</p>
           ) : (
-            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {savedSummaries.map((item) => (
                 <div key={item.summary_id} className="p-4 rounded-xl border border-border space-y-2 flex flex-col justify-between">
                   <div>

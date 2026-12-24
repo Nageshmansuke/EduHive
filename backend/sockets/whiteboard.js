@@ -1,5 +1,5 @@
 import WhiteboardSession from '../models/WhiteboardSession.js';
-import { canAccessCourseScope } from '../services/accessService.js';
+import { canAccessScope } from '../services/accessService.js';
 import {
   joinWhiteboard, leaveWhiteboardSocket, canSocketDraw, applyWhiteboardOp, saveWhiteboardNow
 } from '../services/whiteboardState.js';
@@ -22,19 +22,21 @@ export const registerWhiteboardHandlers = (io, socket, allow) => {
     if (!allow('join', LIMITS.joinsPerMinute, 60_000)) return fail('Too many room join attempts. Please wait a moment.');
 
     const board = await WhiteboardSession.findOne(
-      { session_id }, { _id: 0, is_active: 1, course_id: 1, created_by: 1, participants: 1 }
+      { session_id }, { _id: 0, is_active: 1, course_id: 1, group_id: 1, created_by: 1, participants: 1 }
     ).lean();
     if (!board?.is_active) return fail('This whiteboard session is not available');
-    if (!(await canAccessCourseScope(board.course_id, board.created_by, user))) {
+    if (!(await canAccessScope({ course_id: board.course_id, group_id: board.group_id, owner_id: board.created_by }, user))) {
       return fail('Not authorized to join this whiteboard session');
     }
     if ((await countOf(session_id)) >= LIMITS.whiteboardParticipants) return fail('This whiteboard session is at full capacity');
 
     const isOwner = board.created_by === user_id || role === 'ADMIN';
-    const canDraw = isOwner || Boolean(board.participants.find((p) => p.user_id === user_id)?.can_draw);
+    // In a study group everyone draws from the start; the owner can still take it away.
+    const known = board.participants.find((p) => p.user_id === user_id);
+    const canDraw = isOwner || (known ? Boolean(known.can_draw) : Boolean(board.group_id));
     await WhiteboardSession.updateOne(
       { session_id, 'participants.user_id': { $ne: user_id } },
-      { $push: { participants: { user_id, name: user_name, can_draw: isOwner, joined_at: new Date() } } }
+      { $push: { participants: { user_id, name: user_name, can_draw: canDraw, joined_at: new Date() } } }
     );
 
     socket.join(roomOf(session_id));

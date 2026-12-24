@@ -8,9 +8,9 @@ import SessionChat from '../models/SessionChat.js';
 import AuditLog from '../models/AuditLog.js';
 import { verifyToken, checkPermission } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
-import { paginationQuerySchema } from '../schemas/validation.js';
+import { changeRoleBodySchema, paginationQuerySchema, setSubjectsBodySchema, teacherDecisionBodySchema } from '../schemas/validation.js';
 import { deleteUserCascade, deleteNoteCascade } from '../utils/cascadeDelete.js';
-import { revokeAllSessions } from '../services/authService.js';
+import { revokeAllSessions, userTag } from '../services/authService.js';
 import { invalidateTags } from '../utils/cache.js';
 import { parsePagination, applyPaginationHeaders, slicePaginatedDocs } from '../utils/pagination.js';
 
@@ -47,12 +47,64 @@ router.get('/users', verifyToken, checkPermission('ADMIN'), validate({ query: pa
   }
 });
 
-router.patch('/users/:user_id/role', verifyToken, checkPermission('ADMIN'), async (req, res, next) => {
+// People who registered as a teacher, oldest first.
+router.get('/teacher-requests', verifyToken, checkPermission('ADMIN'), async (req, res, next) => {
   try {
-    const { role } = req.body;
-    if (!['STUDENT', 'TEACHER', 'ADMIN'].includes(role)) {
-      return res.status(400).json({ error: 'Invalid role' });
-    }
+    const rows = await User.find({ 'teacher_request.status': 'PENDING' }, { _id: 0, user_id: 1, name: 1, email: 1, teacher_request: 1 })
+      .sort({ 'teacher_request.requested_at': 1 }).limit(100).lean();
+    return res.status(200).json(rows);
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.patch('/teacher-requests/:user_id', verifyToken, checkPermission('ADMIN'), validate({ body: teacherDecisionBodySchema }), async (req, res, next) => {
+  try {
+    const { user_id } = req.params;
+    const { decision } = req.body;
+    // The PENDING filter means two admins deciding at once cannot both win.
+    const user = await User.findOne({ user_id, 'teacher_request.status': 'PENDING' });
+    if (!user) return res.status(404).json({ error: 'This request was already handled' });
+    const { subjects } = user.teacher_request;
+    const updated = await User.findOneAndUpdate(
+      { user_id, 'teacher_request.status': 'PENDING' },
+      { $set: {
+        'teacher_request.status': decision, 'teacher_request.decided_at': new Date(), updated_at: new Date(),
+        ...(decision === 'APPROVED' ? { role: 'TEACHER', subjects, tier: null } : {})
+      } },
+      { returnDocument: 'after', projection: { _id: 0, password: 0 } }
+    ).lean();
+    if (!updated) return res.status(404).json({ error: 'This request was already handled' });
+    if (decision === 'APPROVED') {
+      await revokeAllSessions(req.io, user_id); // sign in again, now as a teacher
+      invalidateTags('leaderboard');
+    } else invalidateTags(userTag(user_id));
+    await recordAudit(req.user, `TEACHER_${decision}`, 'USER', user_id, { email: updated.email, subjects });
+    return res.status(200).json(updated);
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.patch('/users/:user_id/subjects', verifyToken, checkPermission('ADMIN'), validate({ body: setSubjectsBodySchema }), async (req, res, next) => {
+  try {
+    const { user_id } = req.params;
+    const { subjects } = req.body;
+    const updated = await User.findOneAndUpdate(
+      { user_id, role: 'TEACHER' }, { $set: { subjects, updated_at: new Date() } }, { returnDocument: 'after', projection: { _id: 0, password: 0 } }
+    ).lean();
+    if (!updated) return res.status(404).json({ error: 'Teacher not found' });
+    invalidateTags(userTag(user_id));
+    await recordAudit(req.user, 'SET_SUBJECTS', 'USER', user_id, { subjects });
+    return res.status(200).json(updated);
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.patch('/users/:user_id/role', verifyToken, checkPermission('ADMIN'), validate({ body: changeRoleBodySchema }), async (req, res, next) => {
+  try {
+    const { role, subjects } = req.body;
 
     // An admin changing their *own* role - especially demoting themselves -
     // is almost always a misclick, not an intentional action, and if it's
@@ -73,6 +125,10 @@ router.patch('/users/:user_id/role', verifyToken, checkPermission('ADMIN'), asyn
     }
 
     user.role = role;
+    if (role === 'TEACHER') {
+      user.subjects = subjects || (user.subjects?.length ? user.subjects : user.teacher_request?.subjects) || [];
+      if (user.teacher_request?.status === 'PENDING') user.teacher_request.status = 'APPROVED';
+    }
     // Achievement tiers are student-only — clear when leaving STUDENT,
     // initialize BRONZE when becoming a student.
     if (role === 'STUDENT') {

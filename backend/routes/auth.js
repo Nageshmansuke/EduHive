@@ -1,12 +1,14 @@
 import express from 'express';
 import crypto from 'crypto';
 import bcrypt from 'bcrypt';
+import AuditLog from '../models/AuditLog.js';
 import User from '../models/User.js';
 import { verifyToken, generateCsrfToken, extractBearerToken } from '../middleware/auth.js';
 import { signSessionToken } from '../config/jwt.js';
 import { createSession, revokeSession } from '../services/authService.js';
 import { validate } from '../middleware/validate.js';
 import { authMutationLimiter } from '../middleware/rateLimiters.js';
+import { log } from '../utils/logger.js';
 import { loginBodySchema, registerBodySchema } from '../schemas/validation.js';
 
 const router = express.Router();
@@ -17,6 +19,16 @@ const isProduction = process.env.NODE_ENV === 'production';
 // Compared against when the email is unknown, so "no such user" takes as long as
 // "wrong password" and response time does not reveal which emails exist.
 const DUMMY_HASH = bcrypt.hashSync(crypto.randomUUID(), 10);
+
+// Creating an admin needs this secret from the server's settings. Too short or
+// missing means admin registration is off.
+const ADMIN_CODE = (process.env.ADMIN_SIGNUP_CODE || '').trim();
+const adminSignupOpen = ADMIN_CODE.length >= 16;
+if (ADMIN_CODE && !adminSignupOpen) log.warn('ADMIN_SIGNUP_CODE needs at least 16 characters; admin registration is off');
+const sha256 = (text) => crypto.createHash('sha256').update(text).digest();
+const isAdminCode = (code) => adminSignupOpen && crypto.timingSafeEqual(sha256(String(code || '').trim()), sha256(ADMIN_CODE));
+
+const ROLE_NAMES = { STUDENT: 'a student', TEACHER: 'a teacher', ADMIN: 'an admin' };
 
 const sessionCookieOptions = (maxAge) => ({
   httpOnly: true,
@@ -56,6 +68,8 @@ const issueSession = async (user, res, status) => {
     name: user.name,
     picture: user.picture,
     role: user.role,
+    subjects: user.subjects || [],
+    teacher_request: user.teacher_request?.status || null,
     // Achievement points/tiers are student-only — never expose to teachers/admins.
     points: isStudent ? (user.points || 0) : null,
     tier: isStudent ? (user.tier || 'BRONZE') : null
@@ -66,11 +80,15 @@ const issueSession = async (user, res, status) => {
 
 router.post('/register', authMutationLimiter, validate({ body: registerBodySchema }), async (req, res, next) => {
   try {
-    const { email, password, name } = req.body;
+    const { email, password, name, role, subjects, admin_code } = req.body;
 
-    // Public registration always assigns STUDENT; any client-supplied role
-    // (including ADMIN or TEACHER) is ignored/discarded.
-    const userRole = 'STUDENT';
+    // Nobody can give themselves power by choosing a role:
+    //   ADMIN    needs the secret code from the server's settings
+    //   TEACHER  starts as a student with a request that an admin approves
+    if (role === 'ADMIN' && !isAdminCode(admin_code)) {
+      return res.status(403).json({ error: adminSignupOpen ? 'That admin code is not correct' : 'Admin registration is turned off on this server' });
+    }
+    const userRole = role === 'ADMIN' ? 'ADMIN' : 'STUDENT';
 
     // Check if user already exists
     const existingUser = await User.findOne({ email: email.toLowerCase().trim() });
@@ -86,10 +104,14 @@ router.post('/register', authMutationLimiter, validate({ body: registerBodySchem
       password,
       role: userRole,
       points: 0,
+      ...(role === 'TEACHER' ? { teacher_request: { status: 'PENDING', subjects, requested_at: new Date() } } : {}),
       tier: userRole === 'STUDENT' ? 'BRONZE' : null
     });
 
     await user.save();
+    if (userRole === 'ADMIN') {
+      await AuditLog.create({ actor_id: user.user_id, actor_name: user.name, actor_role: 'ADMIN', action: 'REGISTER_ADMIN', target_type: 'USER', target_id: user.user_id, details: { email: user.email } });
+    }
 
     return issueSession(user, res, 201);
   } catch (error) {
@@ -99,7 +121,7 @@ router.post('/register', authMutationLimiter, validate({ body: registerBodySchem
 
 router.post('/login', authMutationLimiter, validate({ body: loginBodySchema }), async (req, res, next) => {
   try {
-    const { email, password } = req.body;
+    const { email, password, role } = req.body;
 
     // Find user
     const user = await User.findOne({ email: email.toLowerCase().trim() });
@@ -113,6 +135,16 @@ router.post('/login', authMutationLimiter, validate({ body: loginBodySchema }), 
         error: user.blocked_reason
           ? `Account suspended: ${user.blocked_reason}`
           : 'Your account has been suspended by an administrator.'
+      });
+    }
+
+    // Checked after the password, so it reveals nothing to someone guessing emails.
+    if (role && role !== user.role) {
+      const waiting = role === 'TEACHER' && user.teacher_request?.status === 'PENDING';
+      return res.status(403).json({
+        error: waiting
+          ? 'Your teacher account is waiting for admin approval. Until then, choose Student to sign in.'
+          : `This is ${ROLE_NAMES[user.role]} account. Choose ${user.role[0]}${user.role.slice(1).toLowerCase()} to sign in.`
       });
     }
 
@@ -134,6 +166,8 @@ router.get('/me', verifyToken, async (req, res, next) => {
       bio: req.user.bio || '',
       institution: req.user.institution || '',
       subject_specialty: req.user.subject_specialty || '',
+      subjects: req.user.subjects || [],
+      teacher_request: req.user.teacher_request?.status || null,
       preferences: req.user.preferences || { email_notifications: true, study_reminders: true },
       is_blocked: !!req.user.is_blocked,
       points: isStudent ? (req.user.points || 0) : null,

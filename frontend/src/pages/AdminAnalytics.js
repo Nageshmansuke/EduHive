@@ -40,7 +40,7 @@ export default function AdminAnalytics() {
   return (
     <AppLayout title="Platform Analytics & Audit Logs" subtitle="System metrics and administrative action history">
       <div className="space-y-8">
-        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="eh-panel p-5">
             <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               <span>Total Users</span>

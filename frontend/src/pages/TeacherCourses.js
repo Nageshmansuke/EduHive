@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
+import { useAuth } from '../contexts/AuthContext';
 import AppLayout from '../components/AppLayout';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { Plus, Edit3, Trash2, Users, ArrowRight, BookOpen } from 'lucide-react';
@@ -20,6 +21,7 @@ const DEFAULT_CATEGORIES = [
 ];
 
 export default function TeacherCourses() {
+  const { user } = useAuth();
   const [courses, setCourses] = useState([]);
   const [categories, setCategories] = useState(DEFAULT_CATEGORIES);
   const [loading, setLoading] = useState(true);
@@ -55,11 +57,16 @@ export default function TeacherCourses() {
     loadMyCourses();
   }, []);
 
+  // Teachers create courses in the subjects an admin approved. None set (older accounts) = any.
+  const limited = user?.role === 'TEACHER' && user.subjects?.length > 0;
+  const allowed = limited ? categories.filter((c) => user.subjects.includes(c)) : categories;
+  const choices = category && !allowed.includes(category) && editingCourse ? [category, ...allowed] : allowed;
+
   const openCreate = () => {
     setEditingCourse(null);
     setTitle('');
     setDescription('');
-    setCategory('Computer Science');
+    setCategory(allowed[0]);
     setThumbnail('');
     setModalOpen(true);
   };
@@ -128,7 +135,7 @@ export default function TeacherCourses() {
         </div>
 
         {loading ? (
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
             {[1, 2].map((i) => (
               <div key={i} className="eh-panel h-56 animate-pulse bg-muted/40" />
             ))}
@@ -143,7 +150,7 @@ export default function TeacherCourses() {
             </button>
           </div>
         ) : (
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
             {courses.map((c) => (
               <div key={c.course_id} className="eh-panel p-6 flex flex-col justify-between gap-4">
                 <div className="space-y-2.5">
@@ -224,10 +231,11 @@ export default function TeacherCourses() {
                 onChange={(e) => setCategory(e.target.value)}
                 className="eh-input"
               >
-                {categories.map((cat) => (
+                {choices.map((cat) => (
                   <option key={cat} value={cat}>{cat}</option>
                 ))}
               </select>
+              {limited && <p className="text-xs text-muted-foreground mt-1.5">These are the subjects you are approved to teach. An admin can add more.</p>}
             </div>
             <div>
               <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">

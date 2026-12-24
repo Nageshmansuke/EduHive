@@ -9,7 +9,7 @@ import {
   createCourseBodySchema,
   updateCourseBodySchema
 } from '../schemas/validation.js';
-import { getEnrolledCourseIds } from '../services/accessService.js';
+import { assertTeachesSubject, getEnrolledCourseIds } from '../services/accessService.js';
 import { cached, invalidateTags } from '../utils/cache.js';
 import { deleteCourseCascade } from '../utils/cascadeDelete.js';
 import {
@@ -29,7 +29,8 @@ router.get('/', verifyToken, validate({ query: courseListQuerySchema }), async (
     const { status, mine } = req.query;
     const query = {};
 
-    if (mine === 'true') {
+    // A teacher's list is always their own courses.
+    if (mine === 'true' || req.user.role === 'TEACHER') {
       query.instructor_id = req.user.user_id;
     } else if (req.user.role === 'ADMIN') {
       if (status) query.status = status;
@@ -158,6 +159,7 @@ router.patch(
             error: 'Invalid course category'
           });
         }
+        if (cleanCategory !== course.category) assertTeachesSubject(cleanCategory, req.user);
 
         course.category = cleanCategory;
       }
@@ -196,7 +198,7 @@ router.get(
       }
 
       if (
-        course.status !== 'APPROVED' &&
+        (course.status !== 'APPROVED' || req.user.role === 'TEACHER') &&
         req.user.role !== 'ADMIN' &&
         course.instructor_id !== req.user.user_id
       ) {
@@ -236,6 +238,8 @@ router.post(
           error: 'Invalid course category'
         });
       }
+
+      assertTeachesSubject(resolvedCategory, req.user);
 
       const course = new Course({
         title,

@@ -111,7 +111,7 @@ export default function AIAssistant() {
           </div>
         )}
 
-        <div className="grid lg:grid-cols-4 gap-6 h-[calc(100vh-14rem)] min-h-[520px]">
+        <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 h-[calc(100vh-14rem)] min-h-[520px]">
           {/* Sidebar: Sessions */}
           <div className="eh-panel p-4 flex flex-col justify-between overflow-hidden">
             <div className="space-y-3 overflow-y-auto">

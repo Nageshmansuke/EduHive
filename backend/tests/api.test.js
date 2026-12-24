@@ -2,6 +2,9 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'crypto';
 import UserSession from '../models/UserSession.js';
+import User from '../models/User.js';
+import LiveSession from '../models/LiveSession.js';
+import StudyGroup from '../models/StudyGroup.js';
 import Enrollment from '../models/Enrollment.js';
 import Course from '../models/Course.js';
 import SessionChat from '../models/SessionChat.js';
@@ -9,13 +12,14 @@ import Poll from '../models/Poll.js';
 import { startServer, freshDb, closeDb, call, openSocket, next, join, wait } from './helpers.js';
 import { seedFixtures, loginAll, PASSWORD } from './fixtures.js';
 
+const ADMIN_CODE = 'test-admin-code-0123456789';
 let srv; let T;
 const api = (method, url, who, body, headers) => call(srv.base, method, url, { token: who && T[who], body, headers });
 const file = (bytes, name, type) => { const f = new FormData(); f.append('file', new Blob([bytes], { type }), name); return f; };
 
 before(async () => {
   await freshDb();
-  srv = await startServer(8191);
+  srv = await startServer(8191, { ADMIN_SIGNUP_CODE: ADMIN_CODE, RATE_LIMIT_GROUP_JOIN_MAX: '100' });
   await seedFixtures();
   T = await loginAll(srv.base);
 });
@@ -28,10 +32,55 @@ test('session tokens are stored only as hashes', async () => {
   assert.equal(await UserSession.countDocuments({ session_token: crypto.createHash('sha256').update(T.s1).digest('hex') }), 1);
 });
 
-test('registration ignores a client-supplied role', async () => {
-  const r = await api('POST', '/api/auth/register', null, { email: 'evil@test.dev', password: 'Password1!', name: 'E', role: 'ADMIN' });
-  assert.equal(r.status, 201);
-  assert.equal(r.body.user.role, 'STUDENT');
+const register = (email, extra) => api('POST', '/api/auth/register', null, { email, password: PASSWORD, name: 'New', ...extra });
+const login = (email, role) => api('POST', '/api/auth/login', null, { email, password: PASSWORD, ...(role ? { role } : {}) });
+
+test('nobody becomes an admin without the secret code', async () => {
+  for (const extra of [{}, { admin_code: '' }, { admin_code: 'wrong' }, { admin_code: ADMIN_CODE.toUpperCase() }]) {
+    assert.equal((await register('evil@test.dev', { role: 'ADMIN', ...extra })).status, 403);
+  }
+  assert.equal(await User.countDocuments({ email: 'evil@test.dev' }), 0);
+  const ok = await register('boss@test.dev', { role: 'ADMIN', admin_code: ADMIN_CODE });
+  assert.equal(ok.body.user.role, 'ADMIN');
+  assert.equal((await login('boss@test.dev', 'ADMIN')).status, 200);
+});
+
+test('a teacher account has no teacher rights until an admin approves it', async () => {
+  assert.equal((await register('mia@test.dev', { role: 'TEACHER' })).status, 400, 'a subject is required');
+  const mia = (await register('mia@test.dev', { role: 'TEACHER', subjects: ['Mathematics'] })).body;
+  assert.equal(mia.user.role, 'STUDENT');
+  assert.equal(mia.user.teacher_request, 'PENDING');
+  const create = (token, category) => call(srv.base, 'POST', '/api/courses', { token, body: { title: 'T', description: 'd', category } });
+  assert.equal((await create(mia.token, 'Mathematics')).status, 403);
+  assert.match((await login('mia@test.dev', 'TEACHER')).body.error, /waiting for admin approval/);
+
+  assert.equal((await api('GET', '/api/admin/teacher-requests', 't1')).status, 403);
+  assert.equal((await api('GET', '/api/admin/teacher-requests', 'admin')).body.some((u) => u.user_id === mia.user.user_id), true);
+  const decide = () => api('PATCH', `/api/admin/teacher-requests/${mia.user.user_id}`, 'admin', { decision: 'APPROVED' });
+  assert.deepEqual((await Promise.all([decide(), decide()])).map((r) => r.status).sort(), [200, 404]);
+  assert.equal((await call(srv.base, 'GET', '/api/auth/me', { token: mia.token })).status, 401, 'old session is gone');
+
+  const { token } = (await login('mia@test.dev', 'TEACHER')).body;
+  assert.equal((await create(token, 'Mathematics')).status, 201);
+  assert.equal((await create(token, 'Design')).status, 403, 'not a subject she teaches');
+  await api('PATCH', `/api/admin/users/${mia.user.user_id}/subjects`, 'admin', { subjects: ['Mathematics', 'Design'] });
+  assert.equal((await create(token, 'Design')).status, 201);
+});
+
+test('a rejected teacher request leaves a normal student account', async () => {
+  const { user, token } = (await register('rex@test.dev', { role: 'TEACHER', subjects: ['Science'] })).body;
+  assert.equal((await api('PATCH', `/api/admin/teacher-requests/${user.user_id}`, 'admin', { decision: 'REJECTED' })).status, 200);
+  const me = (await call(srv.base, 'GET', '/api/auth/me', { token })).body;
+  assert.deepEqual([me.role, me.teacher_request], ['STUDENT', 'REJECTED']);
+});
+
+test('signing in under the wrong role is explained, and creates no session', async () => {
+  const before = await UserSession.countDocuments({ user_id: 's2' });
+  const r = await login('s2@test.dev', 'ADMIN');
+  assert.equal(r.status, 403);
+  assert.match(r.body.error, /student account/);
+  assert.equal(await UserSession.countDocuments({ user_id: 's2' }), before);
+  assert.equal((await api('POST', '/api/auth/login', null, { email: 's2@test.dev', password: 'wrong-pass', role: 'ADMIN' })).status, 401);
 });
 
 test('forged, missing and object-shaped credentials are rejected', async () => {
@@ -84,7 +133,7 @@ test('course filters work: mine and status', async () => {
   const mine = await api('GET', '/api/courses?mine=true', 't1');
   assert.deepEqual(mine.body.map((c) => c.course_id).sort(), ['c1', 'c2']);
   const pending = await api('GET', '/api/courses?status=PENDING', 'admin');
-  assert.deepEqual(pending.body.map((c) => c.course_id), ['c2']);
+  assert.ok(pending.body.some((c) => c.course_id === 'c2') && pending.body.every((c) => c.status === 'PENDING'));
   assert.equal((await api('GET', '/api/courses?status[$ne]=x', 'admin')).status, 400);
 });
 
@@ -250,8 +299,8 @@ test('chat: course rooms are closed to outsiders over REST and sockets', async (
 // ---- Video ------------------------------------------------------------------
 
 test('video: two simultaneous first joiners share one room', async () => {
-  const id = (await api('POST', '/api/live-sessions', 't1', { title: 'race' })).body.session_id;
-  const [a, b] = await Promise.all([openSocket(srv.base, T.t1), openSocket(srv.base, T.t2)]);
+  const id = (await api('POST', '/api/live-sessions', 't1', { title: 'race', course_id: 'c1' })).body.session_id;
+  const [a, b] = await Promise.all([openSocket(srv.base, T.t1), openSocket(srv.base, T.admin)]);
   const [ja, jb] = await Promise.all([join(a, id), join(b, id)]);
   assert.equal(Math.max(ja.participants.length, jb.participants.length), 2);
   a.close(); b.close();
@@ -287,7 +336,7 @@ test('video: students cannot start or enter a classroom they should not', async 
 });
 
 test('video: once a class has started, a student can return before the teacher does', async () => {
-  const id = (await api('POST', '/api/live-sessions', 't1', { title: 'restart' })).body.session_id;
+  const id = (await api('POST', '/api/live-sessions', 't1', { title: 'restart', course_id: 'c1' })).body.session_id;
   const teacher = await openSocket(srv.base, T.t1);
   await join(teacher, id);
   await wait(100);
@@ -311,18 +360,143 @@ test('video: reconnecting replaces the old connection instead of duplicating it'
 });
 
 test('video: the ninth participant is turned away (mesh limit)', async () => {
-  const id = (await api('POST', '/api/live-sessions', 't1', { title: 'full' })).body.session_id;
+  const id = (await api('POST', '/api/live-sessions', 's1', { title: 'full' })).body.session_id;
   const store = [];
   for (let i = 0; i < 9; i += 1) {
     const r = await api('POST', '/api/auth/register', null, { email: `cap${i}@test.dev`, password: PASSWORD, name: `C${i}` });
     store.push(await openSocket(srv.base, r.body.token));
   }
-  const host = await openSocket(srv.base, T.t1);
+  const host = await openSocket(srv.base, T.s1);
   await join(host, id);
   const results = [];
   for (const s of store.slice(0, 8)) results.push((await join(s, id)).ok);
   assert.deepEqual(results, [true, true, true, true, true, true, true, false]);
   [host, ...store].forEach((s) => s.close());
+});
+
+// ---- Teachers stay inside their own courses ----------------------------------
+
+test('a teacher can only see and use their own courses', async () => {
+  assert.deepEqual((await api('GET', '/api/courses', 't2')).body.map((c) => c.course_id), ['c3']);
+  assert.equal((await api('GET', '/api/courses/c1', 't2')).status, 403);
+  assert.equal((await api('GET', '/api/content/c1', 't2')).status, 403);
+  const make = {
+    '/api/live-sessions': { title: 'x' }, '/api/whiteboard': { name: 'x' }, '/api/polls': { question: 'x', options: ['a', 'b'] }
+  };
+  for (const [url, body] of Object.entries(make)) {
+    assert.equal((await api('POST', url, 't2', body)).status, 400, `${url} needs a course`);
+    assert.equal((await api('POST', url, 't2', { ...body, course_id: 'c1' })).status, 403, `${url} in someone else's course`);
+    assert.equal((await api('POST', url, 't2', { ...body, course_id: 'c3' })).status, 201, `${url} in own course`);
+  }
+  assert.equal((await api('POST', '/api/notes', 't2', { title: 'n', course_id: 'c1' })).status, 403);
+  assert.equal((await api('POST', '/api/notes', 't2', { title: 'n', course_id: 'c3' })).status, 201);
+  assert.equal((await api('POST', '/api/users/s2/add-points', 't2', { points: 5, reason: 'x' })).status, 403, 'not their student');
+
+  // Student study rooms are not a teacher's business either.
+  const study = (await api('POST', '/api/live-sessions', 's1', { title: 'ours' })).body.session_id;
+  assert.equal((await api('GET', '/api/live-sessions', 't2')).body.some((s) => s.session_id === study), false);
+  const sock = await openSocket(srv.base, T.t2);
+  assert.equal((await join(sock, study)).ok, false);
+  sock.close();
+});
+
+// ---- Study groups -------------------------------------------------------------
+
+const newGroup = async (who = 's1') => (await api('POST', '/api/study-groups', who, { name: 'Night owls', subject: 'Mathematics' })).body;
+
+test('study group: members share a call, chat, whiteboard and notes; outsiders get nothing', async () => {
+  const g = await newGroup();
+  assert.equal((await api('POST', '/api/study-groups/join', 's2', { invite_code: g.invite_code.toLowerCase() })).status, 200);
+  const path = `/api/study-groups/${g.group_id}`;
+
+  // Two members press Start at once: one call.
+  const [c1, c2] = await Promise.all(['s1', 's2'].map((u) => api('POST', `${path}/call`, u)));
+  assert.equal(c1.body.session_id, c2.body.session_id);
+  assert.equal(await LiveSession.countDocuments({ group_id: g.group_id }), 1);
+  const callId = c1.body.session_id;
+  const board = (await api('POST', '/api/whiteboard', 's1', { name: 'B', group_id: g.group_id })).body.session_id;
+  const note = (await api('POST', '/api/notes', 's1', { title: 'Shared', group_id: g.group_id })).body;
+
+  const [a, b, out] = await Promise.all(['s1', 's2', 's3'].map((u) => openSocket(srv.base, T[u])));
+  assert.equal((await join(a, callId)).ok, true);
+  assert.equal((await join(b, callId)).ok, true);
+  assert.equal((await b.emitWithAck('join_chat_room', { session_id: g.group_id })).ok, true);
+  const got = next(b, 'new_chat_message');
+  assert.equal((await api('POST', '/api/session-chat', 's1', { session_id: g.group_id, message: 'hi' })).status, 201);
+  assert.equal((await got).message, 'hi');
+  const sync = next(b, 'wb_state_sync');
+  b.emit('wb_join', { session_id: board });
+  assert.equal((await sync).can_draw, true, 'every member can draw');
+  assert.equal((await api('PATCH', `/api/notes/${note.note_id}`, 's2', { content: 'edited', expected_version: 1 })).status, 200);
+  const page = (await api('GET', path, 's2')).body;
+  assert.deepEqual([page.members.length, page.call.in_call, page.whiteboards.length, page.notes.length], [2, 2, 1, 1]);
+
+  // s3 is a student but not a member; t1 is a teacher. Neither can tell the group exists.
+  for (const who of ['s3', 't1']) {
+    assert.equal((await api('GET', path, who)).status, 404);
+    assert.equal((await api('POST', `${path}/call`, who)).status, 404);
+    assert.equal((await api('GET', `/api/notes/${note.note_id}`, who)).status, 403);
+    assert.equal((await api('GET', `/api/notes?group_id=${g.group_id}`, who)).status, 403);
+    assert.equal((await api('GET', `/api/whiteboard/${board}`, who)).status, 403);
+    assert.equal((await api('GET', `/api/session-chat/${g.group_id}`, who)).status, 403);
+    assert.equal((await api('POST', '/api/whiteboard', who, { name: 'B', group_id: g.group_id })).status, 403);
+    for (const url of ['/api/live-sessions', '/api/whiteboard', '/api/notes']) {
+      assert.equal(JSON.stringify((await api('GET', url, who)).body).includes(g.group_id), false, `${url} leaks to ${who}`);
+    }
+  }
+  assert.equal((await join(out, callId)).ok, false);
+  assert.equal((await out.emitWithAck('join_chat_room', { session_id: g.group_id })).ok, false);
+
+  // Removed: out of the call, chat and whiteboard at once, and the old code no longer works.
+  assert.equal((await api('DELETE', `${path}/members/s1`, 's2')).status, 403, 'only the owner removes');
+  const forced = next(b, 'forced_leave');
+  assert.equal((await api('DELETE', `${path}/members/s2`, 's1')).status, 200);
+  assert.equal((await forced).reason, 'left_group');
+  const silent = next(b, 'new_chat_message', 400);
+  await api('POST', '/api/session-chat', 's1', { session_id: g.group_id, message: 'secret' });
+  assert.equal(await silent, null);
+  const noDraw = next(a, 'wb_draw', 300);
+  b.emit('wb_draw', { session_id: board, action: { id: 'x' } });
+  assert.equal(await noDraw, null);
+  assert.equal((await join(b, callId)).ok, false);
+  assert.equal((await api('GET', `/api/notes/${note.note_id}`, 's2')).status, 403);
+  assert.equal((await api('POST', '/api/study-groups/join', 's2', { invite_code: g.invite_code })).status, 404);
+  [a, b, out].forEach((s) => s.close());
+});
+
+test('study group: twelve people using one invite at once fill exactly eight places', async () => {
+  const g = await newGroup();
+  const tokens = await Promise.all(Array.from({ length: 12 }, async (_, i) => (await register(`g${i}@test.dev`)).body.token));
+  const rs = await Promise.all(tokens.flatMap((token) => [0, 1].map(() => call(srv.base, 'POST', '/api/study-groups/join', { token, body: { invite_code: g.invite_code } }))));
+  assert.deepEqual([...new Set(rs.map((r) => r.status))].sort(), [200, 409]);
+  const { members } = await StudyGroup.findOne({ group_id: g.group_id }).lean();
+  assert.equal(members.length, 8);
+  assert.equal(new Set(members.map((m) => m.user_id)).size, 8);
+});
+
+test('study group: planning, ownership handover and deletion', async () => {
+  const g = await newGroup();
+  await api('POST', '/api/study-groups/join', 's2', { invite_code: g.invite_code });
+  const path = `/api/study-groups/${g.group_id}`;
+  const scheduled_for = new Date(Date.now() + 3_600_000).toISOString();
+  assert.equal((await api('POST', '/api/live-sessions', 's2', { title: 'Revision', group_id: g.group_id, scheduled_for })).status, 201);
+  assert.equal((await api('GET', path, 's1')).body.planned.length, 1);
+  const note = (await api('POST', '/api/notes', 's1', { title: 'Mine', group_id: g.group_id })).body;
+
+  assert.equal((await api('DELETE', path, 's2')).status, 403);
+  await api('POST', `${path}/leave`, 's1');
+  assert.equal((await api('GET', path, 's1')).status, 404);
+  assert.equal((await api('GET', path, 's2')).body.creator_id, 's2', 'the next member takes over');
+  assert.equal((await api('DELETE', path, 's2')).status, 200);
+  assert.equal((await api('GET', path, 's2')).status, 404);
+  assert.equal((await api('GET', `/api/notes/${note.note_id}`, 's1')).body.group_id, null, 'the author keeps the note');
+  assert.equal((await api('GET', `/api/notes/${note.note_id}`, 's2')).status, 403);
+});
+
+test('study group: teachers cannot create or join one', async () => {
+  const g = await newGroup();
+  assert.equal((await api('POST', '/api/study-groups', 't1', { name: 'x' })).status, 403);
+  assert.equal((await api('POST', '/api/study-groups/join', 't1', { invite_code: g.invite_code })).status, 403);
 });
 
 // ---- Whiteboard -------------------------------------------------------------

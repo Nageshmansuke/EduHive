@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import { useAuth } from '../contexts/AuthContext';
 import { useSocket } from '../contexts/SocketContext';
 import AppLayout from '../components/AppLayout';
+import CourseSelect from '../components/CourseSelect';
 import SessionChatPanel from '../components/SessionChatPanel';
 import {
   PenTool,
@@ -38,6 +40,8 @@ export default function Whiteboard() {
   const [sessions, setSessions] = useState([]);
   const [activeBoard, setActiveBoard] = useState(null);
   const [newBoardName, setNewBoardName] = useState('');
+  const [courseId, setCourseId] = useState('');
+  const [params, setParams] = useSearchParams();
   const [canDraw, setCanDraw] = useState(false);
 
   const [tool, setTool] = useState('pen');
@@ -211,7 +215,7 @@ export default function Whiteboard() {
       const data = res.data;
       const isHostOrAdmin = data.created_by === user?.user_id || user?.role === 'ADMIN';
       const participant = (data.participants || []).find((p) => p.user_id === user?.user_id);
-      setCanDraw(isHostOrAdmin || !!participant?.can_draw);
+      setCanDraw(isHostOrAdmin || (participant ? !!participant.can_draw : !!data.group_id));
       setActions(data.actions || []);
       setRedoStack([]);
       setActiveBoard(data);
@@ -220,20 +224,28 @@ export default function Whiteboard() {
     }
   };
 
+  // Opened with ?board=... (from a study group's page).
+  const wanted = params.get('board');
+  useEffect(() => {
+    if (!wanted) return;
+    setParams({}, { replace: true });
+    joinBoard({ session_id: wanted });
+  }, [wanted]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const handleCreateBoard = async (e) => {
     e.preventDefault();
     if (!newBoardName.trim()) return;
     try {
       const res = await axios.post(
         `${API_URL}/api/whiteboard`,
-        { name: newBoardName.trim() },
+        { name: newBoardName.trim(), course_id: courseId || undefined },
         { withCredentials: true }
       );
       setNewBoardName('');
       await loadBoards();
       await joinBoard(res.data);
     } catch (err) {
-      toast.error('Failed to create whiteboard');
+      toast.error(err.response?.data?.error || 'Failed to create whiteboard');
     }
   };
 
@@ -394,12 +406,13 @@ export default function Whiteboard() {
               placeholder="New whiteboard title..."
               className="eh-input flex-1"
             />
+            <CourseSelect value={courseId} onChange={setCourseId} className="eh-input sm:w-60" />
             <button type="submit" className="eh-btn-primary px-5 py-2.5 shrink-0">
               <Plus size={16} /> Create Whiteboard
             </button>
           </form>
 
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
             {sessions.map((b) => (
               <div key={b.session_id} className="eh-panel p-5 flex flex-col justify-between gap-4">
                 <div>
@@ -502,7 +515,7 @@ export default function Whiteboard() {
             </div>
           </div>
 
-          <div className="grid lg:grid-cols-12 gap-4">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             <div className={`${isBoardOwner || showChat ? 'lg:col-span-9' : 'lg:col-span-12'} eh-panel overflow-hidden bg-white h-fit`}>
               <canvas
                 ref={canvasRef}

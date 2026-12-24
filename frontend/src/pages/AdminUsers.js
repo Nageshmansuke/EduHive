@@ -2,6 +2,8 @@ import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
 import { useAuth } from '../contexts/AuthContext';
 import AppLayout from '../components/AppLayout';
+import SubjectPicker from '../components/SubjectPicker';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { Search, ShieldAlert, ShieldCheck, Trash2, Users } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -30,6 +32,7 @@ export default function AdminUsers() {
   const [hasMore, setHasMore] = useState(false);
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('ALL');
+  const [editing, setEditing] = useState(null); // teacher whose subjects are open
 
   const loadUsers = async (targetPage = 1, append = false) => {
     if (append) setLoadingMore(true);
@@ -77,6 +80,18 @@ export default function AdminUsers() {
       loadUsers();
     } catch (err) {
       toast.error(err.response?.data?.error || 'Failed to update role');
+    }
+  };
+
+  const saveSubjects = async () => {
+    try {
+      const { user_id, subjects } = editing;
+      await axios.patch(`${API_URL}/api/admin/users/${user_id}/subjects`, { subjects }, { withCredentials: true });
+      setUsers((prev) => prev.map((u) => (u.user_id === user_id ? { ...u, subjects } : u)));
+      setEditing(null);
+      toast.success('Subjects updated');
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to update subjects');
     }
   };
 
@@ -186,6 +201,12 @@ export default function AdminUsers() {
                           <option value="TEACHER">TEACHER</option>
                           <option value="ADMIN">ADMIN</option>
                         </select>
+                        {u.role === 'TEACHER' && (
+                          <button onClick={() => setEditing({ ...u, subjects: u.subjects || [] })} className="block mt-1.5 text-xs text-primary hover:underline text-left max-w-[14rem]">
+                            {u.subjects?.length ? u.subjects.join(', ') : 'Any subject. Set subjects'}
+                          </button>
+                        )}
+                        {u.teacher_request?.status === 'PENDING' && <span className="block mt-1.5 text-xs text-amber-600 dark:text-amber-400">Asked to teach</span>}
                       </td>
                       <td className="px-5 py-3.5">
                         {u.is_blocked ? (
@@ -240,6 +261,14 @@ export default function AdminUsers() {
           </div>
         )}
       </div>
+      <Dialog open={Boolean(editing)} onOpenChange={(open) => !open && setEditing(null)}>
+        <DialogContent className="sm:max-w-md rounded-2xl">
+          <DialogHeader><DialogTitle className="font-heading text-lg font-bold">Subjects for {editing?.name}</DialogTitle></DialogHeader>
+          {editing && <SubjectPicker value={editing.subjects} onChange={(subjects) => setEditing({ ...editing, subjects })} label="May create courses in" />}
+          <p className="text-xs text-muted-foreground">With nothing selected, this teacher may use any subject.</p>
+          <button onClick={saveSubjects} className="eh-btn-primary w-full py-2.5">Save</button>
+        </DialogContent>
+      </Dialog>
     </AppLayout>
   );
 }

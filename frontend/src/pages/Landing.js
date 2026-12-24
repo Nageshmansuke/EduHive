@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { nextPath } from '../lib/nextPath';
+import SubjectPicker from '../components/SubjectPicker';
 import ThemeToggle from '../components/ThemeToggle';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import {
@@ -11,7 +13,6 @@ import {
   Sparkles,
   PenTool,
   FileText,
-  BarChart3,
   Trophy,
   TrendingUp,
   CheckCircle2,
@@ -22,6 +23,11 @@ import {
 } from 'lucide-react';
 
 const FEATURES = [
+  {
+    icon: Users,
+    title: 'Private Study Groups',
+    desc: 'Up to 8 friends in one group, with a group call, chat, planned sessions, whiteboards and shared notes.'
+  },
   {
     icon: BookOpen,
     title: 'Structured Courses',
@@ -49,13 +55,8 @@ const FEATURES = [
   },
   {
     icon: FileText,
-    title: 'Shared Study Notes',
-    desc: 'Keep personal notes private, share with specific collaborators, or publish to the community.'
-  },
-  {
-    icon: BarChart3,
-    title: 'Two-Tier Live Polls',
-    desc: 'Separate Teacher Polls for classrooms and Student-only Polls enforced directly on the backend.'
+    title: 'Shared Notes & Polls',
+    desc: 'Edit notes together without losing text, publish them to the community, and vote in live polls.'
   },
   {
     icon: TrendingUp,
@@ -66,10 +67,11 @@ const FEATURES = [
 
 // Only for showing the project with the demo data. Never set this for a live site.
 const DEMO_LOGIN = process.env.REACT_APP_DEMO_LOGIN === 'true';
+const ROLES = [{ id: 'STUDENT', label: 'Student' }, { id: 'TEACHER', label: 'Teacher' }, { id: 'ADMIN', label: 'Admin' }];
 const DEMO_ACCOUNTS = [
-  { role: 'Student', email: 'liam.patel@eduhive.dev' },
-  { role: 'Teacher', email: 'ava.chen@eduhive.dev' },
-  { role: 'Admin', email: 'priya.admin@eduhive.dev' }
+  { role: 'STUDENT', email: 'liam.patel@eduhive.dev' },
+  { role: 'TEACHER', email: 'ava.chen@eduhive.dev' },
+  { role: 'ADMIN', email: 'priya.admin@eduhive.dev' }
 ];
 
 export default function Landing() {
@@ -78,6 +80,9 @@ export default function Landing() {
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState('login');
+  const [role, setRole] = useState('STUDENT');
+  const [subjects, setSubjects] = useState([]);
+  const [adminCode, setAdminCode] = useState('');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -86,7 +91,7 @@ export default function Landing() {
 
   useEffect(() => {
     if (isAuthenticated) {
-      navigate('/dashboard');
+      navigate(nextPath());
     }
   }, [isAuthenticated, navigate]);
 
@@ -102,9 +107,14 @@ export default function Landing() {
     setSubmitting(true);
     try {
       if (authMode === 'login') {
-        await handleLogin(email, password);
+        await handleLogin(email, password, role);
       } else {
-        await handleRegister(email, password, name);
+        if (role === 'TEACHER' && !subjects.length) throw new Error('Choose at least one subject you teach');
+        await handleRegister({
+          email, password, name, role,
+          ...(role === 'TEACHER' ? { subjects } : {}),
+          ...(role === 'ADMIN' ? { admin_code: adminCode } : {})
+        });
       }
     } catch (err) {
       setAuthError(err.message || 'Authentication failed');
@@ -154,17 +164,17 @@ export default function Landing() {
 
       {/* Hero Section */}
       <section className="bg-card border-b border-border">
-        <div className="max-w-7xl mx-auto px-4 sm:px-8 py-16 sm:py-24 grid lg:grid-cols-12 gap-12 items-center">
+        <div className="max-w-7xl mx-auto px-4 sm:px-8 py-16 sm:py-24 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
           <div className="lg:col-span-7 space-y-6">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-muted text-xs font-semibold text-foreground border border-border">
               <span className="w-2 h-2 rounded-full bg-primary" />
-              Collaborative AI-Powered Learning Ecosystem
+              Online group study for students
             </div>
             <h1 className="text-4xl sm:text-5xl lg:text-6xl font-heading font-extrabold tracking-tight leading-[1.08] text-foreground">
-              Where structured courses, live classrooms, and AI revision come together.
+              Study with your friends, even when you live far apart.
             </h1>
             <p className="text-base sm:text-lg text-muted-foreground max-w-2xl leading-relaxed">
-              EduHive connects students, teachers, and administrators in one calm, organized workspace. Teach live on synchronized whiteboards, turn dense PDFs into revision sheets, and track genuine learning progress.
+              Create a group, send one invite link, and meet online. You get a video call, a shared whiteboard, group notes and chat in one place, plus courses from teachers and an AI tutor when you are stuck.
             </p>
             <div className="flex flex-wrap items-center gap-4 pt-2">
               <button
@@ -201,7 +211,7 @@ export default function Landing() {
                   <div>
                     <h3 className="font-heading font-semibold text-sm">Student Workspace</h3>
                     <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
-                      Enroll in courses, join live classes or peer study rooms, summarize PDFs, solve doubts with AI, and track streaks.
+                      Create study groups with friends, take courses, join live classes, summarize PDFs, and solve doubts with AI.
                     </p>
                   </div>
                 </div>
@@ -247,7 +257,7 @@ export default function Landing() {
           </p>
         </div>
 
-        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
           {FEATURES.map((f) => {
             const Icon = f.icon;
             return (
@@ -268,16 +278,16 @@ export default function Landing() {
       {/* Student & Teacher Benefits */}
       <section id="roles" className="py-20 bg-card border-y border-border">
         <div className="max-w-7xl mx-auto px-4 sm:px-8">
-          <div className="grid md:grid-cols-2 gap-8">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
             <div className="p-8 rounded-2xl bg-background border border-border space-y-5">
               <span className="eh-badge-cobalt">For Students</span>
               <h3 className="text-2xl font-heading font-bold">Learn together, revise faster, and see where you stand.</h3>
               <ul className="space-y-3 text-sm text-muted-foreground">
                 {[
                   'Enroll in approved courses and track completed vs. pending lessons',
-                  'Create private peer study rooms with video, chat, and shared whiteboards',
+                  'Start a private study group and invite friends with one link, wherever they live',
+                  'Call, chat, draw on a whiteboard, and edit notes together in real time',
                   'Convert large lecture PDFs into structured short notes and revision Q&A',
-                  'Participate in both teacher classroom polls and student-only polls',
                   'Earn transparent leaderboard points from real learning activities'
                 ].map((item) => (
                   <li key={item} className="flex items-start gap-2.5">
@@ -295,8 +305,8 @@ export default function Landing() {
                 {[
                   'Create, edit, and organize courses with PDF, video, and markdown materials',
                   'Host official live classrooms with participant management and screen sharing',
-                  'Lead real-time whiteboards where students view live unless granted draw rights',
-                  'Publish course-scoped or public teaching notes and conduct teacher polls',
+                  'Lead whiteboards where students watch until you let them draw',
+                  'Work only inside your own subjects and courses, with their students, polls and notes',
                   'Use the AI assistant & PDF summarizer to draft lesson outlines and quizzes'
                 ].map((item) => (
                   <li key={item} className="flex items-start gap-2.5">
@@ -312,7 +322,7 @@ export default function Landing() {
 
       {/* Collaboration & AI Showcase */}
       <section id="collaboration" className="py-20 max-w-7xl mx-auto px-4 sm:px-8 space-y-12">
-        <div className="grid lg:grid-cols-2 gap-8 items-center">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-center">
           <div className="space-y-4">
             <p className="text-xs font-semibold uppercase tracking-wider text-primary">Live Classrooms & Whiteboard</p>
             <h2 className="text-3xl font-heading font-bold">Real-time collaboration with clear classroom permissions.</h2>
@@ -379,28 +389,32 @@ export default function Landing() {
               </div>
             )}
 
-            {authMode === 'login' && (
-              <p className="text-xs text-muted-foreground">
-                Students, teachers and admins all sign in here. Your account decides which workspace opens.
+            <div>
+              <p className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+                {authMode === 'login' ? 'Sign in as' : 'I am joining as'}
               </p>
-            )}
+              <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Role">
+                {ROLES.map((r) => (
+                  <button
+                    key={r.id} type="button" role="radio" aria-checked={role === r.id}
+                    onClick={() => { setRole(r.id); setAuthError(''); }}
+                    className={`py-2.5 rounded-xl text-sm font-semibold border transition-colors ${
+                      role === r.id ? 'bg-foreground text-background border-foreground' : 'bg-background border-border hover:bg-muted'
+                    }`}
+                  >
+                    {r.label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
             {authMode === 'login' && DEMO_LOGIN && (
-              <div>
-                <p className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">Fill in a demo account</p>
-                <div className="grid grid-cols-3 gap-2">
-                  {DEMO_ACCOUNTS.map((a) => (
-                    <button
-                      key={a.role}
-                      type="button"
-                      onClick={() => { setEmail(a.email); setPassword('Demo@12345'); setAuthError(''); }}
-                      className="eh-btn-outline py-2 text-xs"
-                    >
-                      {a.role}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <button
+                type="button" className="eh-btn-outline w-full py-2 text-xs"
+                onClick={() => { setEmail(DEMO_ACCOUNTS.find((a) => a.role === role).email); setPassword('Demo@12345'); setAuthError(''); }}
+              >
+                Fill in the demo {ROLES.find((r) => r.id === role).label.toLowerCase()} account
+              </button>
             )}
 
             {authMode === 'register' && (
@@ -418,9 +432,21 @@ export default function Landing() {
                     className="eh-input"
                   />
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  New accounts start as students. If you teach, ask an EduHive admin to change your role after you sign up.
-                </p>
+                {role === 'TEACHER' && (
+                  <div className="space-y-2">
+                    <SubjectPicker value={subjects} onChange={setSubjects} />
+                    <p className="text-xs text-muted-foreground">An admin checks teacher accounts first. Until then you can use EduHive as a student.</p>
+                  </div>
+                )}
+                {role === 'ADMIN' && (
+                  <div>
+                    <label htmlFor="admin-code" className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">Admin code</label>
+                    <input
+                      id="admin-code" type="password" required autoComplete="off" value={adminCode} onChange={(e) => setAdminCode(e.target.value)}
+                      placeholder="From the person who runs this site" className="eh-input"
+                    />
+                  </div>
+                )}
               </>
             )}
 

@@ -1,6 +1,6 @@
 import LiveSession from '../models/LiveSession.js';
 import { awardPoints } from '../utils/gamification.js';
-import { canAccessCourseScope } from '../services/accessService.js';
+import { canAccessScope } from '../services/accessService.js';
 import { getSessionMeta, roomTag } from '../services/chatService.js';
 import { getRoomStore } from '../services/roomStore.js';
 import { invalidateTags } from '../utils/cache.js';
@@ -72,6 +72,18 @@ const leaveVideo = async (io, socket) => {
   }
 };
 
+/** Take a user out of a room without banning them (they left the study group). */
+export const removeUserFromRoom = async (io, sessionId, userId) => {
+  const store = getRoomStore();
+  for (const p of await store.listParticipants(sessionId)) {
+    if (p.user_id !== userId) continue;
+    await store.removeParticipant(sessionId, p.socket_id);
+    io.to(p.socket_id).emit('forced_leave', { session_id: sessionId, reason: 'left_group' });
+    io.in(p.socket_id).socketsLeave(room(sessionId));
+    io.to(room(sessionId)).emit('participant_left', { socket_id: p.socket_id, user_id: userId, participants: await store.listParticipants(sessionId) });
+  }
+};
+
 export const registerVideoHandlers = (io, socket, allow) => {
   const { user_id, name: user_name, role } = socket.data.user;
   const store = getRoomStore();
@@ -85,8 +97,8 @@ export const registerVideoHandlers = (io, socket, allow) => {
     const session = await getSessionMeta(session_id);
     if (!session || session.kind !== 'video') return reject('No session found with this ID.');
     if (session.status === 'ENDED') return reject('This session has already ended.');
-    if (!(await canAccessCourseScope(session.course_id, session.owner_id, socket.data.user))) {
-      return reject('This session is only open to students enrolled in the course.');
+    if (!(await canAccessScope(session, socket.data.user))) {
+      return reject(session.group_id ? 'This call is only open to members of the study group.' : 'This session is only open to people in the course.');
     }
     if (await store.isKicked(session_id, user_id)) return reject('The host removed you from this session.');
 

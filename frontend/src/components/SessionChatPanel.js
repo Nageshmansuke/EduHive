@@ -18,7 +18,7 @@ const Status = ({ msg, onRetry }) => {
   return new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 };
 
-const SessionChatPanel = ({ sessionId, onClose }) => {
+const SessionChatPanel = ({ sessionId, onClose, title = 'Session Chat' }) => {
   const { user } = useAuth();
   const { messages, send, retry, hasOlder, loadOlder, online, connected, error } = useSessionChat(sessionId);
   const [input, setInput] = useState('');
@@ -46,7 +46,7 @@ const SessionChatPanel = ({ sessionId, onClose }) => {
       <header className="flex items-center justify-between gap-2 px-4 py-3 border-b border-border shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <MessageCircle size={16} className="text-primary shrink-0" />
-          <h4 className="text-sm font-semibold font-heading truncate">Session Chat</h4>
+          <h4 className="text-sm font-semibold font-heading truncate">{title}</h4>
           {online > 0 && <span className="text-xs text-muted-foreground shrink-0" data-testid="chat-online">{online} online</span>}
         </div>
         {onClose && (

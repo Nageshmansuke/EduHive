@@ -10,7 +10,7 @@ const AUTH_CACHE_TTL_MS = Math.max(Number(process.env.AUTH_CACHE_TTL_MS) || 30_0
 
 const USER_CONTEXT_PROJECTION = {
   _id: 0, user_id: 1, email: 1, name: 1, role: 1, picture: 1, is_blocked: 1, blocked_reason: 1,
-  bio: 1, institution: 1, subject_specialty: 1, preferences: 1, points: 1, tier: 1, created_at: 1
+  bio: 1, institution: 1, subject_specialty: 1, subjects: 1, teacher_request: 1, preferences: 1, points: 1, tier: 1, created_at: 1
 };
 
 /** Only this digest is stored, so a leaked database cannot be used to log in as anyone. */

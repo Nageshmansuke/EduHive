@@ -105,6 +105,11 @@ export const chatLimiter = createLimiter({
   message: 'You are sending messages too quickly.'
 });
 
+export const groupJoinLimiter = createLimiter({
+  name: 'group-join', max: parseLimit('RATE_LIMIT_GROUP_JOIN_MAX', 20), keyGenerator: userOrIpKey,
+  message: 'Too many attempts to join a group. Please wait a few minutes.'
+});
+
 export const shareLimiter = createLimiter({
   name: 'share', max: parseLimit('RATE_LIMIT_SHARE_MAX', 30), keyGenerator: userOrIpKey,
   message: 'Too many share requests, please try again shortly.'

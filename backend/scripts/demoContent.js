@@ -7,9 +7,9 @@ const at = (name) => `${name}@eduhive.dev`;
 
 export const USERS = [
   { key: 'priya', email: at('priya.admin'), name: 'Priya Sharma', role: 'ADMIN', bio: 'Platform administrator.', institution: 'EduHive' },
-  { key: 'ava', email: at('ava.chen'), name: 'Ava Chen', role: 'TEACHER', bio: 'Teaches programming and algorithms.', subject_specialty: 'Computer Science' },
-  { key: 'marcus', email: at('marcus.lee'), name: 'Marcus Lee', role: 'TEACHER', bio: 'Mathematics, from first principles.', subject_specialty: 'Mathematics' },
-  { key: 'neha', email: at('neha.iyer'), name: 'Neha Iyer', role: 'TEACHER', bio: 'Full-stack developer turned teacher.', subject_specialty: 'Web Development' },
+  { key: 'ava', email: at('ava.chen'), name: 'Ava Chen', role: 'TEACHER', bio: 'Teaches programming and algorithms.', subject_specialty: 'Computer Science', subjects: ['Programming', 'Computer Science'] },
+  { key: 'marcus', email: at('marcus.lee'), name: 'Marcus Lee', role: 'TEACHER', bio: 'Mathematics, from first principles.', subject_specialty: 'Mathematics', subjects: ['Mathematics'] },
+  { key: 'neha', email: at('neha.iyer'), name: 'Neha Iyer', role: 'TEACHER', bio: 'Full-stack developer turned teacher.', subject_specialty: 'Web Development', subjects: ['Web Development', 'Computer Science', 'Design'] },
   { key: 'liam', email: at('liam.patel'), name: 'Liam Patel', role: 'STUDENT', bio: 'Second year, computer engineering.' },
   { key: 'zoe', email: at('zoe.martinez'), name: 'Zoe Martinez', role: 'STUDENT', bio: 'Likes graphs, both kinds.' },
   { key: 'noah', email: at('noah.kim'), name: 'Noah Kim', role: 'STUDENT' },
@@ -17,7 +17,9 @@ export const USERS = [
   { key: 'ethan', email: at('ethan.brooks'), name: 'Ethan Brooks', role: 'STUDENT' },
   { key: 'aarav', email: at('aarav.mehta'), name: 'Aarav Mehta', role: 'STUDENT' },
   { key: 'sara', email: at('sara.khan'), name: 'Sara Khan', role: 'STUDENT' },
-  { key: 'diego', email: at('diego.ramos'), name: 'Diego Ramos', role: 'STUDENT' }
+  { key: 'diego', email: at('diego.ramos'), name: 'Diego Ramos', role: 'STUDENT' },
+  // Registered as a teacher and waiting for the admin's approval.
+  { key: 'rohan', email: at('rohan.das'), name: 'Rohan Das', role: 'STUDENT', bio: 'Physics tutor for five years.', wants_to_teach: ['Science'] }
 ];
 
 export const COURSES = [
@@ -324,10 +326,35 @@ export const POLLS = [
     votes: { liam: 0, zoe: 0, noah: 2, maya: 3 } },
   { by: 'marcus', course: 'calculus', daysAgo: 3, question: 'How confident are you with the chain rule?', options: ['Very confident', 'Mostly', 'Need more practice'],
     votes: { noah: 1, sara: 2, zoe: 1 } },
-  { by: 'neha', course: null, daysAgo: 10, closed: true, question: 'What do you mostly study on?', options: ['Laptop', 'Phone', 'Tablet', 'Desktop'],
-    votes: { liam: 0, zoe: 0, maya: 1, ethan: 1, aarav: 0, sara: 2, diego: 1 } },
+  { by: 'neha', course: 'webdev', daysAgo: 10, closed: true, question: 'What do you mostly study on?', options: ['Laptop', 'Phone', 'Tablet', 'Desktop'],
+    votes: { liam: 0, maya: 1, ethan: 1, aarav: 0, diego: 1 } },
   { by: 'zoe', course: null, daysAgo: 0, question: 'Study room tonight: what time works?', options: ['6 PM', '8 PM', '9 PM'],
     votes: { liam: 1, aarav: 1 } }
+];
+
+/** The main use of EduHive: friends in different cities studying together. */
+export const GROUPS = [
+  {
+    key: 'dsa', name: 'DSA Night Owls', subject: 'Computer Science', members: ['liam', 'zoe', 'aarav', 'sara'], daysAgo: 12,
+    description: 'Two tree and graph problems every evening until the finals.',
+    planned: { by: 'zoe', title: 'Graph problems: BFS and DFS', inDays: 1 },
+    chat: [
+      ['zoe', 'I am back home in Pune this week, so evenings online work best for me.'],
+      ['liam', 'Same here from Mumbai. Shall we do trees tonight and graphs tomorrow?'],
+      ['aarav', 'Yes. I put my rotation cases on the whiteboard, please check the last one.'],
+      ['sara', 'The last case is right. I added the time complexities to our group note.'],
+      ['zoe', 'Great. I have planned tomorrow\'s session on graphs.']
+    ],
+    note: { by: 'sara', title: 'Trees: what to remember', tags: ['trees', 'finals'],
+      content: 'Height decides the cost: search, insert and delete are O(h).\nBalanced tree: h is about log2(n). Sorted input into a plain BST: h = n.\nIn-order gives sorted keys. Level order needs a queue.\n\nStill to practice: lowest common ancestor, checking whether a tree is a BST.' }
+  },
+  {
+    key: 'calc', name: 'Calculus Crew', subject: 'Mathematics', members: ['noah', 'diego', 'sara'], daysAgo: 5,
+    description: 'Working through derivatives, one rule at a time.', chat: [
+      ['noah', 'Can someone explain the chain rule with an example tonight?'],
+      ['diego', 'Sure. Let us start a call at 8 and use the whiteboard.']
+    ]
+  }
 ];
 
 export const LECTURE_CHAT = [

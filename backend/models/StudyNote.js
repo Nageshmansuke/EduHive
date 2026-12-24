@@ -20,6 +20,7 @@ const studyNoteSchema = new mongoose.Schema({
     default: ''
   },
   course_id: String,
+  group_id: { type: String, default: null }, // members of this study group can read and edit it
   tags: [String],
   is_public: {
     type: Boolean,
@@ -48,6 +49,7 @@ studyNoteSchema.index({ user_id: 1, updated_at: -1 });
 studyNoteSchema.index({ user_id: 1, created_at: -1 });
 studyNoteSchema.index({ is_public: 1, updated_at: -1 });
 studyNoteSchema.index({ course_id: 1, updated_at: -1 });
+studyNoteSchema.index({ group_id: 1, updated_at: -1 });
 
 const StudyNote = mongoose.model('StudyNote', studyNoteSchema);
 export default StudyNote;
