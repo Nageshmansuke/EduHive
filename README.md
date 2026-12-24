@@ -2,6 +2,8 @@
 
 **Online group study for students who live far apart.** Friends create a group, share one invite link, and study together with video calls, chat, a shared whiteboard and group notes. Teachers add courses and live classes, and an AI tutor helps when everyone is stuck.
 
+**Live site:** [eduhive-figg.vercel.app](https://eduhive-figg.vercel.app). It runs on free hosting, so the first visit can take a minute or two.
+
 **Built with:** React 19, Tailwind CSS, Node.js, Express, Socket.IO, WebRTC, MongoDB, Google Gemini and optional Redis.
 
 ## Features
